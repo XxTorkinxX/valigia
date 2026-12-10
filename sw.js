@@ -1,4 +1,4 @@
-const CACHE = 'valigia-v4';
+const CACHE = 'valigia-v5';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'db.js', 'attachments.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
 self.addEventListener('install', (e) => {

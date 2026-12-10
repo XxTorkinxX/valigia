@@ -2,7 +2,7 @@ import { getAllTrips, getTrip, saveTrip, saveTrips, deleteTrip,
   getFile, saveFile, saveFiles, deleteFile, getFilesOfTrip, deleteFilesOfTrip } from './db.js';
 import { prepareAttachment, blobToDataUrl, dataUrlToBlob } from './attachments.js';
 
-const APP_VERSION = '0.4 · tappa 3';
+const APP_VERSION = '0.5 · tappa 4';
 
 // ---------- Service worker e installazione ----------
 if ('serviceWorker' in navigator) {
@@ -45,6 +45,17 @@ const BOOKING_TYPES = [
     title: ['Cosa', 'es. Oceanario di Lisbona'], provider: 'Venditore', from: 'Luogo', to: null, start: 'Quando', end: 'Fine (facoltativa)' },
 ];
 const typeOf = (v) => BOOKING_TYPES.find((t) => t.value === v) || BOOKING_TYPES[3];
+// Tipi di tappa dell'itinerario (solo per l'icona)
+const STOP_KINDS = [
+  { value: 'visita', label: 'Visita', icon: '🏛️' },
+  { value: 'cibo', label: 'Cibo', icon: '🍽️' },
+  { value: 'natura', label: 'Natura', icon: '🌳' },
+  { value: 'svago', label: 'Svago', icon: '🎡' },
+  { value: 'shopping', label: 'Shopping', icon: '🛍️' },
+  { value: 'altro', label: 'Altro', icon: '📍' },
+];
+const kindOf = (v) => STOP_KINDS.find((k) => k.value === v) || STOP_KINDS[STOP_KINDS.length - 1];
+const DURATIONS = [30, 60, 90, 120, 180, 240, 480];
 const COLORS = ['#2563eb', '#db2777', '#16a34a', '#ea580c', '#7c3aed', '#0891b2', '#ca8a04', '#dc2626'];
 
 // ---------- Utilità ----------
@@ -59,6 +70,10 @@ function todayStr() {
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 }
 const DAY = 86400000;
+function addDays(d, n) {
+  const x = parseDate(d); x.setDate(x.getDate() + n);
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+}
 const daysBetween = (a, b) => Math.round((parseDate(b) - parseDate(a)) / DAY);
 const nowTime = () => new Date().toTimeString().slice(0, 5);
 
@@ -77,6 +92,27 @@ function parseAmount(str) {
 const amountInput = (cents) => (cents ? (cents / 100).toFixed(2).replace('.', ',').replace(/,00$/, '') : '');
 const expensesOf = (trip) => (Array.isArray(trip.expenses) ? trip.expenses : []);
 const bookingsOf = (trip) => (Array.isArray(trip.bookings) ? trip.bookings : []);
+// Itinerario: le tappe stanno in trip.stops; "day" è il numero del giorno (1 = primo giorno),
+// così se cambi le date del viaggio l'itinerario si sposta con lui. L'ordine nel giorno è l'ordine nell'elenco.
+const stopsOf = (trip) => (Array.isArray(trip.stops) ? trip.stops : []);
+const tripDays = (trip) => daysBetween(trip.startDate, trip.endDate) + 1;
+const dayDate = (trip, n) => addDays(trip.startDate, n - 1);
+const stopsOfDay = (trip, n) => stopsOf(trip).filter((x) => x.day === n);
+const dayTitle = (trip, n) => (trip.dayTitles && trip.dayTitles[n]) || '';
+const durLabel = (m) => (m >= 480 ? 'Giornata intera' : m === 240 ? 'Mezza giornata' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60}` : ''}`);
+const placeQuery = (st, trip) => st.address || [st.name, trip.destination].filter(Boolean).join(', ');
+const directionsLink = (q) => `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(q)}`;
+// Mette la tappa nel suo giorno: se ha un orario, prima della prima tappa con orario più tardi; altrimenti in fondo
+function placeStop(trip, stop) {
+  const list = stopsOf(trip).filter((x) => x !== stop);
+  const same = list.filter((x) => x.day === stop.day);
+  let at = list.length;
+  const later = stop.time ? same.find((x) => x.time && x.time > stop.time) : null;
+  if (later) at = list.indexOf(later);
+  else if (same.length) at = list.indexOf(same[same.length - 1]) + 1;
+  list.splice(at, 0, stop);
+  trip.stops = list;
+}
 const bookingKey = (b) => b.startDate + (b.startTime || '00:00');
 const bookingEnd = (b) => b.endDate || b.startDate;
 const sortBookings = (list) => list.slice().sort((a, b) => bookingKey(a).localeCompare(bookingKey(b)) || a.createdAt.localeCompare(b.createdAt));
@@ -236,7 +272,19 @@ function cleanImported(t) {
       files: Array.isArray(b.files) ? b.files.filter((f) => typeof f === 'string') : [],
       createdAt: b.createdAt || new Date().toISOString(),
     })) : [];
-  return { ...t, expenses, budget, bookings };
+  const stops = Array.isArray(t.stops) ? t.stops.filter((x) =>
+    x && typeof x.id === 'string' && typeof x.name === 'string' && Number.isInteger(x.day)).map((x) => ({
+      ...x,
+      time: isTime(x.time) ? x.time : '',
+      duration: Number.isInteger(x.duration) && x.duration > 0 ? x.duration : null,
+      done: x.done === true,
+      createdAt: x.createdAt || new Date().toISOString(),
+    })) : [];
+  const dayTitles = {};
+  if (t.dayTitles && typeof t.dayTitles === 'object') {
+    Object.entries(t.dayTitles).forEach(([k, v]) => { if (/^\d+$/.test(k) && typeof v === 'string' && v.trim()) dayTitles[k] = v.trim().slice(0, 40); });
+  }
+  return { ...t, expenses, budget, bookings, stops, dayTitles };
 }
 
 async function importFile(file) {
@@ -434,7 +482,7 @@ function renderNew() {
         const trip = {
           id: uid(), name: draft.name, destination: draft.destination,
           startDate: draft.startDate, endDate: draft.endDate,
-          currency: 'EUR', participants: people, budget: null, expenses: [], bookings: [], createdAt: now,
+          currency: 'EUR', participants: people, budget: null, expenses: [], bookings: [], stops: [], dayTitles: {}, createdAt: now,
         };
         await saveTrip(trip);
         toast('Viaggio creato');
@@ -450,7 +498,7 @@ function renderNew() {
 // ---------- Schede in basso del viaggio ----------
 const TABS = [
   { key: 'oggi', label: 'Oggi', icon: '📅' },
-  { key: 'itinerario', label: 'Itinerario', icon: '🗺️', soon: 4 },
+  { key: 'itinerario', label: 'Itinerario', icon: '🗺️' },
   { key: 'esplora', label: 'Esplora', icon: '🧭', soon: 7 },
   { key: 'prenotazioni', label: 'Prenotaz.', icon: '🎫' },
   { key: 'spese', label: 'Spese', icon: '💶' },
@@ -490,41 +538,515 @@ function budgetBar(spent, budget) {
       <b class="${lvl}">${left >= 0 ? `Restano ${money(left)}` : `Sforato di ${money(-left)}`}</b></div>`;
 }
 
-// ---------- Scheda: Oggi (per ora il riepilogo del viaggio) ----------
-async function renderTrip(id) {
+// ---------- Pulsante "+" comune: Spesa, Tappa, Prenotazione ----------
+function fabMenu(id, day = null) {
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
+  const box = document.createElement('div');
+  box.innerHTML = `
+    <button type="button" class="fab with-tabs" id="fab" aria-label="Aggiungi" aria-expanded="false">+</button>
+    <div class="sheet-wrap" id="fab-sheet" hidden>
+      <div class="sheet" role="menu">
+        <a class="sheet-item" role="menuitem" href="${base}/spese/nuova"><span>💶</span>Spesa</a>
+        <a class="sheet-item" role="menuitem" href="${base}/tappe/nuova${day ? `/${day}` : ''}"><span>📍</span>Tappa</a>
+        <a class="sheet-item" role="menuitem" href="${base}/prenotazioni/nuova"><span>🎫</span>Prenotazione</a>
+      </div>
+    </div>`;
+  const fab = box.querySelector('#fab'), sheet = box.querySelector('#fab-sheet');
+  const toggle = (open) => { sheet.hidden = !open; fab.classList.toggle('open', open); fab.setAttribute('aria-expanded', String(open)); };
+  fab.onclick = () => toggle(sheet.hidden);
+  sheet.onclick = (e) => { if (e.target === sheet) toggle(false); };
+  return box;
+}
+
+// Le prenotazioni che toccano un certo giorno (partenze, arrivi, check-in, check-out, notti in albergo)
+function bookingEventsOn(trip, date) {
+  const ev = [];
+  bookingsOf(trip).forEach((b) => {
+    const end = b.endDate && b.endDate !== b.startDate ? b.endDate : '';
+    const isStay = b.type === 'alloggio';
+    if (b.startDate === date) ev.push({ b, time: b.startTime, label: isStay ? 'Check-in' : end || b.endTime ? (b.type === 'biglietto' ? 'Inizio' : 'Partenza') : '' });
+    else if (end === date) ev.push({ b, time: b.endTime, label: isStay ? 'Check-out' : b.type === 'biglietto' ? 'Fine' : 'Arrivo' });
+    else if (isStay && end && b.startDate < date && date < end) ev.push({ b, time: '', label: 'Pernottamento' });
+  });
+  return ev.sort((a, c) => (a.time || '99').localeCompare(c.time || '99'));
+}
+function bookingEventsCard(trip, date, title) {
+  const ev = bookingEventsOn(trip, date);
+  if (!ev.length) return '';
+  const base = `#/viaggio/${encodeURIComponent(trip.id)}`;
+  return `
+    <section class="card">
+      <h2>${title}</h2>
+      ${ev.map(({ b, time, label }) => `
+        <a class="bk-mini" href="${base}/prenotazioni/${encodeURIComponent(b.id)}">
+          <span>${typeOf(b.type).icon}</span>
+          <div class="exp-main"><div class="exp-title">${esc(b.title)}</div>
+            <div class="bk-sub">${[label, time].filter(Boolean).join(' · ') || 'Prenotazione'}</div></div>
+          ${b.code ? `<span class="code-chip">${esc(b.code)}</span>` : ''}
+          ${b.files?.length ? '<span class="muted">📎</span>' : ''}
+        </a>`).join('')}
+    </section>`;
+}
+const stopWhen = (st) => [st.time || 'Orario libero', st.duration ? durLabel(st.duration) : ''].filter(Boolean).join(' · ');
+
+// ---------- Scheda: Oggi ----------
+async function renderToday(id) {
   const trip = await getTrip(id);
   if (!trip) { location.replace('#/'); return; }
   tripHeader(trip);
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
   const st = tripStatus(trip);
   const exp = expensesOf(trip);
   const spent = totalOf(exp);
-  const today = totalOf(exp.filter((e) => e.date === todayStr()));
-  $app.innerHTML = `
-    <section class="card">
-      ${trip.destination ? `<div class="trip-dest big">📍 ${esc(trip.destination)}</div>` : ''}
-      <div class="trip-meta">📅 ${formatRange(trip.startDate, trip.endDate)} · ${st.total} ${st.total === 1 ? 'giorno' : 'giorni'}</div>
-      <span class="badge ${st.kind}">${st.label}</span>
-    </section>
-    <a class="card spend-summary" href="#/viaggio/${encodeURIComponent(id)}/spese">
+  const todaySpent = totalOf(exp.filter((e) => e.date === todayStr()));
+  const spendCard = `
+    <a class="card spend-summary" href="${base}/spese">
       <h2>💶 Spese</h2>
-      <div class="spend-row"><span>Oggi</span><b>${money(today)}</b></div>
+      <div class="spend-row"><span>Oggi</span><b>${money(todaySpent)}</b></div>
       <div class="spend-row"><span>Totale viaggio</span><b>${money(spent)}</b></div>
       ${budgetBar(spent, trip.budget)}
-    </a>
-    ${nextBookingsCard(trip)}
+    </a>`;
+  const peopleCard = `
     <section class="card">
       <h2>Chi viaggia</h2>
       <ul class="people-list">
         ${trip.participants.map((p) => `
           <li><span class="dot" style="background:${p.color}"></span><b>${esc(p.name)}</b><span class="muted">${ageLabel(p.age)}</span></li>`).join('')}
       </ul>
-    </section>
-    <section class="card soon">
-      <h2>In arrivo</h2>
-      <p class="muted">Itinerario e mappa arriveranno nelle prossime tappe.</p>
-    </section>
-    <a class="fab with-tabs" href="#/viaggio/${encodeURIComponent(id)}/spese/nuova" aria-label="Aggiungi spesa">+</a>`;
+    </section>`;
+  let html = '';
+  let fabDay = null;
+
+  if (st.kind === 'now') {
+    const n = st.day;
+    fabDay = n;
+    const stops = stopsOfDay(trip, n);
+    const next = stops.find((x) => !x.done);
+    const title = dayTitle(trip, n);
+    html = `
+      <section class="card today-head">
+        <div class="today-day">Giorno ${n} di ${st.total}</div>
+        <div class="muted">${formatDay(todayStr())}${title ? ` · <b>${esc(title)}</b>` : ''}</div>
+      </section>
+      ${next ? `
+        <section class="card next-card">
+          <div class="next-label">Prossima tappa</div>
+          <a class="next-name" href="${base}/tappe/${encodeURIComponent(next.id)}">${kindOf(next.kind).icon} ${esc(next.name)}</a>
+          <div class="next-when">🕒 ${stopWhen(next)}</div>
+          ${next.address ? `<div class="next-addr">📍 ${esc(next.address)}</div>` : ''}
+          <div class="row gap-top">
+            <a class="btn" href="${directionsLink(placeQuery(next, trip))}" target="_blank" rel="noopener">🧭 Portami qui</a>
+            <button class="btn secondary" data-done="${esc(next.id)}">✓ Fatta</button>
+          </div>
+        </section>` : stops.length ? `
+        <section class="card next-card center">
+          <div class="empty-icon">🎉</div>
+          <h2>Tutte le tappe di oggi sono fatte</h2>
+          <p class="muted">Bella giornata! Se vuoi, aggiungi qualcos'altro col pulsante +.</p>
+        </section>` : `
+        <section class="card empty">
+          <div class="empty-icon">🗺️</div>
+          <h2>Nessuna tappa per oggi</h2>
+          <p>Aggiungi le cose da fare oggi: le vedrai qui, una dopo l'altra.</p>
+          <a class="btn" href="${base}/tappe/nuova/${n}">+ Aggiungi una tappa</a>
+        </section>`}
+      ${stops.length ? `
+        <section class="card">
+          <h2>Le tappe di oggi</h2>
+          ${stops.map((x, i) => `
+            <div class="today-stop ${x.done ? 'done' : ''} ${x === next ? 'is-next' : ''}">
+              <button class="check" data-done="${esc(x.id)}" aria-label="${x.done ? 'Segna come da fare' : 'Segna come fatta'}">${x.done ? '✓' : i + 1}</button>
+              <a class="exp-main" href="${base}/tappe/${encodeURIComponent(x.id)}">
+                <div class="exp-title">${esc(x.name)}</div>
+                <div class="bk-sub">${stopWhen(x)}</div>
+              </a>
+            </div>`).join('')}
+          <a class="link-more" href="${base}/itinerario/${n}">Apri l'itinerario →</a>
+        </section>` : ''}
+      ${bookingEventsCard(trip, todayStr(), '🎫 Prenotazioni di oggi')}
+      ${spendCard}
+      ${nextBookingsCard(trip)}
+      ${peopleCard}`;
+  } else {
+    const first = st.kind === 'future' ? stopsOfDay(trip, 1) : [];
+    html = `
+      <section class="card">
+        ${trip.destination ? `<div class="trip-dest big">📍 ${esc(trip.destination)}</div>` : ''}
+        <div class="trip-meta">📅 ${formatRange(trip.startDate, trip.endDate)} · ${st.total} ${st.total === 1 ? 'giorno' : 'giorni'}</div>
+        <span class="badge ${st.kind}">${st.label}</span>
+      </section>
+      ${st.kind === 'future' ? `
+        <a class="card spend-summary" href="${base}/itinerario/1">
+          <h2>🗺️ Primo giorno</h2>
+          ${first.length ? first.slice(0, 4).map((x, i) => `
+            <div class="spend-row"><span>${i + 1}. ${esc(x.name)}</span><span class="muted">${x.time || ''}</span></div>`).join('')
+            + (first.length > 4 ? `<div class="muted small">e altre ${first.length - 4}…</div>` : '')
+            : `<p class="muted">Ancora nessuna tappa. Tocca qui per preparare l'itinerario giorno per giorno (${stopsOf(trip).length ? `${stopsOf(trip).length} tappe negli altri giorni` : 'vuoto'}).</p>`}
+        </a>
+        ${nextBookingsCard(trip)}` : `
+        <a class="card spend-summary" href="${base}/itinerario/1">
+          <h2>🗺️ Itinerario</h2>
+          <p class="muted">${stopsOf(trip).length} ${stopsOf(trip).length === 1 ? 'tappa' : 'tappe'} in ${st.total} ${st.total === 1 ? 'giorno' : 'giorni'}. Tocca per rivederlo.</p>
+        </a>`}
+      ${spendCard}
+      ${peopleCard}`;
+  }
+  $app.innerHTML = html;
+  $app.appendChild(fabMenu(id, fabDay));
   $app.appendChild(tabBar(id, 'oggi'));
+  $app.querySelectorAll('[data-done]').forEach((b) => {
+    b.onclick = async () => {
+      const x = stopsOf(trip).find((s) => s.id === b.dataset.done);
+      if (!x) return;
+      x.done = !x.done;
+      await saveTrip(trip);
+      if (x.done) toast(`Fatta: ${x.name}`);
+      render();
+    };
+  });
+}
+
+// ---------- Scheda: Itinerario ----------
+async function renderItinerary(id, dayParam) {
+  const trip = await getTrip(id);
+  if (!trip) { location.replace('#/'); return; }
+  tripHeader(trip);
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
+  const total = tripDays(trip);
+  const st = tripStatus(trip);
+  const outside = stopsOf(trip).filter((x) => x.day < 1 || x.day > total);
+  let day = dayParam === 'fuori' && outside.length ? 'fuori' : parseInt(dayParam, 10);
+  if (day !== 'fuori' && !(day >= 1 && day <= total)) day = st.kind === 'now' ? st.day : 1;
+  const isOut = day === 'fuori';
+  const stops = isOut ? outside : stopsOfDay(trip, day);
+  const date = isOut ? null : dayDate(trip, day);
+  const title = isOut ? '' : dayTitle(trip, day);
+
+  const chips = [];
+  for (let n = 1; n <= total; n++) {
+    const d = dayDate(trip, n);
+    const c = stopsOfDay(trip, n).length;
+    chips.push(`
+      <button type="button" class="day-chip ${n === day ? 'on' : ''} ${d === todayStr() ? 'today' : ''}" data-d="${n}">
+        <b>G${n}</b><span>${parseDate(d).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })}</span>
+        <i>${c ? `${c} ${c === 1 ? 'tappa' : 'tappe'}` : '—'}</i>
+      </button>`);
+  }
+  if (outside.length) {
+    chips.push(`<button type="button" class="day-chip warn ${isOut ? 'on' : ''}" data-d="fuori"><b>⚠️</b><span>Fuori date</span><i>${outside.length}</i></button>`);
+  }
+
+  $app.innerHTML = `
+    <div class="day-strip" id="days">${chips.join('')}</div>
+    ${isOut ? `
+      <section class="card">
+        <h2>⚠️ Tappe fuori date</h2>
+        <p class="muted">Queste tappe erano in giorni che non fanno più parte del viaggio, perché hai cambiato le date. Aprile una alla volta e scegli "Sposta in un altro giorno".</p>
+      </section>` : `
+      <section class="card itin-head">
+        <div class="itin-head-main">
+          <div class="today-day">Giorno ${day}${date === todayStr() ? ' · oggi' : ''}</div>
+          <div class="muted">${formatDay(date)}</div>
+          ${title ? `<div class="itin-title">${esc(title)}</div>` : ''}
+        </div>
+        <button class="icon-btn edit-title" id="title-btn" aria-label="Dai un nome al giorno">✏️</button>
+      </section>
+      ${bookingEventsCard(trip, date, '🎫 Prenotazioni del giorno')}`}
+    <section class="card">
+      ${isOut ? '' : '<h2>📍 Tappe</h2>'}
+      ${stops.length ? `
+        <div class="stop-list" id="stops">
+          ${stops.map((x, i) => `
+            <div class="stop-row ${x.done ? 'done' : ''}" data-id="${esc(x.id)}">
+              <a class="stop-link" href="${base}/tappe/${encodeURIComponent(x.id)}">
+                <span class="stop-num">${x.done ? '✓' : i + 1}</span>
+                <div class="exp-main">
+                  <div class="exp-title">${kindOf(x.kind).icon} ${esc(x.name)}</div>
+                  <div class="bk-sub">${isOut ? `Era il giorno ${x.day} · ` : ''}${stopWhen(x)}</div>
+                  ${x.address ? `<div class="bk-sub">${esc(x.address)}</div>` : ''}
+                </div>
+              </a>
+              ${!isOut && stops.length > 1 ? '<span class="drag-handle" role="button" aria-label="Trascina per riordinare">⠿</span>' : ''}
+            </div>`).join('')}
+        </div>
+        ${!isOut && stops.length > 1 ? '<p class="muted small center">Per cambiare l\'ordine tieni il dito su ⠿ e trascina su o giù.</p>' : ''}
+      ` : '<p class="muted">Nessuna tappa in questo giorno.</p>'}
+      ${isOut ? '' : `<a class="btn secondary block gap-top" href="${base}/tappe/nuova/${day}">+ Aggiungi tappa</a>`}
+    </section>`;
+  $app.appendChild(fabMenu(id, isOut ? null : day));
+  $app.appendChild(tabBar(id, 'itinerario'));
+
+  const strip = document.getElementById('days');
+  strip.querySelector('.on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  window.scrollTo(0, 0);
+  strip.onclick = (e) => {
+    const c = e.target.closest('.day-chip');
+    if (!c || c.classList.contains('on')) return;
+    location.replace(`${base}/itinerario/${c.dataset.d}`);
+  };
+  const tb = document.getElementById('title-btn');
+  if (tb) tb.onclick = () => dayTitleDialog(trip, day);
+  const list = document.getElementById('stops');
+  if (list && !isOut) {
+    enableDrag(list, async (ids) => {
+      const others = stopsOf(trip).filter((x) => x.day !== day);
+      const map = new Map(stops.map((x) => [x.id, x]));
+      trip.stops = [...others, ...ids.map((k) => map.get(k)).filter(Boolean)];
+      await saveTrip(trip);
+      toast('Ordine salvato');
+      render();
+    });
+  }
+}
+
+// Riordino col dito: si tiene premuto il simbolo ⠿ e si trascina
+function enableDrag(list, onDrop) {
+  let drag = null;
+  const rows = () => [...list.querySelectorAll('.stop-row')];
+  const renumber = () => rows().forEach((r, i) => { const n = r.querySelector('.stop-num'); if (n && n.textContent !== '✓') n.textContent = i + 1; });
+  list.addEventListener('pointerdown', (e) => {
+    const h = e.target.closest('.drag-handle');
+    if (!h || drag) return;
+    e.preventDefault();
+    const item = h.closest('.stop-row');
+    h.setPointerCapture(e.pointerId);
+    drag = { item, pid: e.pointerId, startY: e.pageY, before: rows().map((r) => r.dataset.id).join() };
+    item.classList.add('dragging');
+    if (navigator.vibrate) navigator.vibrate(15);
+  });
+  list.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.pid) return;
+    e.preventDefault();
+    // vicino ai bordi dello schermo la pagina scorre da sola
+    if (e.clientY < 90) window.scrollBy(0, -10);
+    else if (e.clientY > window.innerHeight - 110) window.scrollBy(0, 10);
+    const y = e.clientY + window.scrollY;
+    const { item } = drag;
+    let dy = y - drag.startY;
+    const prev = item.previousElementSibling, next = item.nextElementSibling;
+    if (next && dy > next.offsetHeight / 2) {
+      const top = item.offsetTop; list.insertBefore(next, item); drag.startY += item.offsetTop - top; renumber();
+    } else if (prev && dy < -prev.offsetHeight / 2) {
+      const top = item.offsetTop; list.insertBefore(item, prev); drag.startY += item.offsetTop - top; renumber();
+    }
+    dy = y - drag.startY;
+    item.style.transform = `translateY(${dy}px)`;
+  });
+  const end = (e) => {
+    if (!drag || e.pointerId !== drag.pid) return;
+    const { item, before } = drag;
+    drag = null;
+    item.style.transform = '';
+    item.classList.remove('dragging');
+    const ids = rows().map((r) => r.dataset.id);
+    if (ids.join() !== before) onDrop(ids);
+  };
+  list.addEventListener('pointerup', end);
+  list.addEventListener('pointercancel', end);
+}
+
+function dayTitleDialog(trip, n) {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = `
+    <form class="modal form" novalidate>
+      <h2>Nome del giorno ${n}</h2>
+      <p class="muted">Facoltativo: un titolo per ricordare il giorno, per esempio "Belém" o "Gita a Sintra".</p>
+      <label>Nome<input type="text" id="t-name" value="${esc(dayTitle(trip, n))}" maxlength="40" placeholder="es. Centro storico"></label>
+      <div class="row">
+        <button type="button" class="btn secondary" data-a="no">Annulla</button>
+        <button type="submit" class="btn">Salva</button>
+      </div>
+    </form>`;
+  wrap.addEventListener('click', (e) => { if (e.target === wrap || e.target.dataset.a === 'no') wrap.remove(); });
+  wrap.querySelector('form').onsubmit = async (e) => {
+    e.preventDefault();
+    const v = wrap.querySelector('#t-name').value.trim();
+    trip.dayTitles = { ...(trip.dayTitles || {}) };
+    if (v) trip.dayTitles[n] = v; else delete trip.dayTitles[n];
+    await saveTrip(trip);
+    wrap.remove();
+    render();
+  };
+  document.body.appendChild(wrap);
+  wrap.querySelector('#t-name').focus();
+}
+
+// Finestra per scegliere un giorno del viaggio
+function pickDayDialog(trip, current, title) {
+  return new Promise((resolve) => {
+    const total = tripDays(trip);
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-wrap';
+    const btns = [];
+    for (let n = 1; n <= total; n++) {
+      btns.push(`<button type="button" class="day-pick ${n === current ? 'on' : ''}" data-d="${n}"><b>G${n}</b><span>${shortDay(dayDate(trip, n))}</span></button>`);
+    }
+    wrap.innerHTML = `
+      <div class="modal" role="dialog" aria-modal="true">
+        <h2>${esc(title)}</h2>
+        <div class="day-grid">${btns.join('')}</div>
+        <button class="btn secondary gap-top" data-a="no">Annulla</button>
+      </div>`;
+    wrap.addEventListener('click', (e) => {
+      const b = e.target.closest('.day-pick');
+      if (b) { wrap.remove(); resolve(+b.dataset.d); return; }
+      if (e.target === wrap || e.target.dataset.a === 'no') { wrap.remove(); resolve(null); }
+    });
+    document.body.appendChild(wrap);
+  });
+}
+
+// ---------- Schermata: dettaglio tappa ----------
+async function renderStop(id, sid) {
+  const trip = await getTrip(id);
+  if (!trip) { location.replace('#/'); return; }
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
+  const x = stopsOf(trip).find((s) => s.id === sid);
+  if (!x) { location.replace(`${base}/itinerario`); return; }
+  const total = tripDays(trip);
+  const inTrip = x.day >= 1 && x.day <= total;
+  const sUrl = `${base}/tappe/${encodeURIComponent(x.id)}`;
+  setHeader('Tappa', {
+    back: `${base}/itinerario/${inTrip ? x.day : 'fuori'}`,
+    action: `<a class="icon-btn" href="${sUrl}/modifica" aria-label="Modifica tappa">✏️</a>`,
+  });
+  const k = kindOf(x.kind);
+  const q = placeQuery(x, trip);
+  $app.innerHTML = `
+    <section class="card bk-head">
+      <div class="bk-big-icon">${k.icon}</div>
+      <div>
+        <h2>${esc(x.name)}</h2>
+        <div class="muted">${inTrip ? `Giorno ${x.day} · ${formatDay(dayDate(trip, x.day))}` : `⚠️ Fuori dalle date del viaggio (era il giorno ${x.day})`}</div>
+      </div>
+    </section>
+    ${x.done ? '<p class="center done-note">✅ Fatta</p>' : ''}
+    <section class="card">
+      <div class="info-row"><span class="muted">Orario</span><b>${x.time || 'Libero'}</b></div>
+      ${x.duration ? `<div class="info-row"><span class="muted">Durata</span><b>${durLabel(x.duration)}</b></div>` : ''}
+      ${x.address ? `<div class="info-row"><span class="muted">Indirizzo</span><a class="place" href="${mapsLink(x.address)}" target="_blank" rel="noopener">${esc(x.address)} <span>🗺️</span></a></div>` : ''}
+      <div class="info-row"><span class="muted">Tipo</span><b>${k.label}</b></div>
+      ${x.note ? `<div class="note">${esc(x.note)}</div>` : ''}
+    </section>
+    <a class="btn block gap" href="${directionsLink(q)}" target="_blank" rel="noopener">🧭 Portami qui</a>
+    <button class="btn secondary block gap" id="done">${x.done ? '↩️ Segna come da fare' : '✓ Segna come fatta'}</button>
+    <button class="btn secondary block gap" id="move">📅 Sposta in un altro giorno</button>
+    <a class="btn secondary block gap" href="${mapsLink(q)}" target="_blank" rel="noopener">🌐 Apri su Google Maps (foto e recensioni)</a>
+    <button class="btn danger block gap" id="del">🗑️ Elimina tappa</button>`;
+
+  document.getElementById('done').onclick = async () => {
+    x.done = !x.done;
+    await saveTrip(trip);
+    toast(x.done ? 'Segnata come fatta' : 'Segnata come da fare');
+    render();
+  };
+  document.getElementById('move').onclick = async () => {
+    const n = await pickDayDialog(trip, inTrip ? x.day : null, 'Sposta in quale giorno?');
+    if (!n || n === x.day) return;
+    x.day = n;
+    placeStop(trip, x);
+    await saveTrip(trip);
+    toast(`Spostata al giorno ${n}`);
+    render();
+  };
+  document.getElementById('del').onclick = async () => {
+    if (!await confirmBox(`Eliminare la tappa "${x.name}"?`, 'Elimina', true)) return;
+    trip.stops = stopsOf(trip).filter((s) => s !== x);
+    await saveTrip(trip);
+    toast('Tappa eliminata');
+    location.replace(`${base}/itinerario/${inTrip ? x.day : 'fuori'}`);
+  };
+}
+
+// ---------- Schermata: nuova tappa / modifica ----------
+async function renderStopForm(id, sid, dayParam) {
+  const trip = await getTrip(id);
+  if (!trip) { location.replace('#/'); return; }
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
+  const total = tripDays(trip);
+  const existing = sid ? stopsOf(trip).find((s) => s.id === sid) : null;
+  if (sid && !existing) { location.replace(`${base}/itinerario`); return; }
+  const st = tripStatus(trip);
+  let day = existing ? existing.day : parseInt(dayParam, 10);
+  if (!existing && !(day >= 1 && day <= total)) day = st.kind === 'now' ? st.day : 1;
+  setHeader(existing ? 'Modifica tappa' : 'Nuova tappa', { back: existing ? `${base}/tappe/${encodeURIComponent(sid)}` : `${base}/itinerario/${day}` });
+  let kind = existing ? kindOf(existing.kind).value : 'visita';
+
+  const dayOptions = [];
+  if (existing && !(day >= 1 && day <= total)) dayOptions.push(`<option value="${day}" selected>Fuori date (era il giorno ${day})</option>`);
+  for (let n = 1; n <= total; n++) {
+    dayOptions.push(`<option value="${n}" ${n === day ? 'selected' : ''}>Giorno ${n} · ${shortDay(dayDate(trip, n))}</option>`);
+  }
+  $app.innerHTML = `
+    <form class="form" id="stop-form" novalidate>
+      <section class="card">
+        <label>Cosa fate<input type="text" id="s-name" value="${esc(existing?.name)}" placeholder="es. Torre di Belém" maxlength="80"></label>
+        <label>Giorno<select id="s-day">${dayOptions.join('')}</select></label>
+        <div class="two">
+          <label>Orario (facoltativo)<input type="time" id="s-time" value="${existing?.time || ''}"></label>
+          <label>Durata<select id="s-dur">
+            <option value="">—</option>
+            ${DURATIONS.map((m) => `<option value="${m}" ${existing?.duration === m ? 'selected' : ''}>${durLabel(m)}</option>`).join('')}
+          </select></label>
+        </div>
+      </section>
+      <section class="card">
+        <h2>Tipo</h2>
+        <div class="choice-grid" id="kinds">
+          ${STOP_KINDS.map((k) => `<button type="button" class="choice ${k.value === kind ? 'on' : ''}" data-v="${k.value}"><span>${k.icon}</span>${k.label}</button>`).join('')}
+        </div>
+      </section>
+      <section class="card">
+        <label>Indirizzo o luogo (facoltativo)<input type="text" id="s-addr" value="${esc(existing?.address)}" placeholder="es. Avenida Brasília, Lisbona" maxlength="160"></label>
+        <p class="muted small">Serve per "Portami qui". Se lo lasci vuoto, Google Maps cerca il nome della tappa${trip.destination ? ` a ${esc(trip.destination)}` : ''}.</p>
+        <label>Note<textarea id="s-note" rows="3" maxlength="500" placeholder="es. chiuso il lunedì, prenotare il pranzo">${esc(existing?.note)}</textarea></label>
+      </section>
+      <p class="error" id="err" hidden></p>
+      ${existing ? '<button type="button" class="btn danger block" id="del">🗑️ Elimina tappa</button>' : ''}
+    </form>
+    <div class="bottom-actions"><button class="btn" id="save">${existing ? 'Salva modifiche' : 'Aggiungi tappa'}</button></div>`;
+
+  if (!existing) document.getElementById('s-name').focus();
+  const kinds = document.getElementById('kinds');
+  kinds.onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    kind = b.dataset.v;
+    kinds.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+  };
+  const save = async () => {
+    const err = (msg) => { const el = document.getElementById('err'); el.textContent = msg; el.hidden = false; el.scrollIntoView({ block: 'center' }); };
+    const name = document.getElementById('s-name').value.trim();
+    if (!name) return err('Scrivi cosa fate, per esempio "Museo" o "Pranzo".');
+    const newDay = parseInt(document.getElementById('s-day').value, 10);
+    const time = document.getElementById('s-time').value;
+    const dur = parseInt(document.getElementById('s-dur').value, 10);
+    const rec = {
+      name, day: newDay, time: isTime(time) ? time : '', duration: dur > 0 ? dur : null, kind,
+      address: document.getElementById('s-addr').value.trim(), note: document.getElementById('s-note').value.trim(),
+    };
+    if (existing) {
+      const moved = existing.day !== newDay;
+      Object.assign(existing, rec);
+      if (moved) placeStop(trip, existing);
+    } else {
+      placeStop(trip, { id: uid(), ...rec, done: false, createdAt: new Date().toISOString() });
+    }
+    await saveTrip(trip);
+    toast(existing ? 'Tappa salvata' : `Tappa aggiunta al giorno ${newDay}`);
+    goBackTo(existing ? `${base}/tappe/${encodeURIComponent(existing.id)}` : `${base}/itinerario/${newDay}`);
+  };
+  document.getElementById('save').onclick = save;
+  document.getElementById('stop-form').onsubmit = (e) => { e.preventDefault(); save(); };
+  const del = document.getElementById('del');
+  if (del) del.onclick = async () => {
+    if (!await confirmBox(`Eliminare la tappa "${existing.name}"?`, 'Elimina', true)) return;
+    trip.stops = stopsOf(trip).filter((s) => s !== existing);
+    await saveTrip(trip);
+    toast('Tappa eliminata');
+    location.replace(`${base}/itinerario/${existing.day}`);
+  };
 }
 
 // ---------- Scheda: Spese ----------
@@ -598,7 +1120,8 @@ async function renderExpenses(id) {
         <h2>Ancora nessuna spesa</h2>
         <p>Tocca il pulsante <b>+</b> per segnare la prima.</p>
       </section>`}
-    <a class="fab with-tabs" href="${base}/spese/nuova" aria-label="Aggiungi spesa">+</a>`;
+`;
+  $app.appendChild(fabMenu(id));
   $app.appendChild(tabBar(id, 'spese'));
   document.getElementById('budget-btn').onclick = () => budgetDialog(trip);
 }
@@ -1284,7 +1807,13 @@ async function renderEdit(id) {
 
   participantsEditor(document.getElementById('people'), people);
   const s = document.getElementById('f-start'), en = document.getElementById('f-end');
-  s.onchange = () => { en.min = s.value; };
+  // Se sposti l'andata, il ritorno si sposta degli stessi giorni (la durata del viaggio resta uguale)
+  let prevStart = s.value;
+  s.onchange = () => {
+    if (isDate(prevStart) && isDate(s.value) && isDate(en.value)) en.value = addDays(en.value, daysBetween(prevStart, s.value));
+    prevStart = s.value;
+    en.min = s.value;
+  };
 
   document.getElementById('edit').onsubmit = async (e) => {
     e.preventDefault();
@@ -1300,6 +1829,12 @@ async function renderEdit(id) {
     if (orphan.length) {
       const names = [...new Set(orphan.map((x) => trip.participants.find((p) => p.id === x.payerId).name))].join(', ');
       const ok = await confirmBox(`Hai tolto ${names}, che ha pagato ${orphan.length === 1 ? '1 spesa' : `${orphan.length} spese`}. Le spese restano nel totale, ma senza nome. Continuare?`, 'Salva');
+      if (!ok) return;
+    }
+    const newDays = daysBetween(s.value, en.value) + 1;
+    const lost = stopsOf(trip).filter((x) => x.day > newDays && x.day <= tripDays(trip)).length;
+    if (lost) {
+      const ok = await confirmBox(`Con le nuove date il viaggio dura ${newDays} ${newDays === 1 ? 'giorno' : 'giorni'}: ${lost === 1 ? '1 tappa resta' : `${lost} tappe restano`} fuori dal viaggio. Le troverai nell'Itinerario sotto "Fuori date", da spostare in un altro giorno. Continuare?`, 'Salva');
       if (!ok) return;
     }
     Object.assign(trip, { name, destination: document.getElementById('f-dest').value.trim(), startDate: s.value, endDate: en.value, participants: clean });
@@ -1331,12 +1866,16 @@ async function render() {
       if (parts[2] === 'spese' && parts[3] === 'nuova') return await renderExpenseForm(parts[1]);
       if (parts[2] === 'spese' && parts[3]) return await renderExpenseForm(parts[1], parts[3]);
       if (parts[2] === 'spese') return await renderExpenses(parts[1]);
+      if (parts[2] === 'itinerario') return await renderItinerary(parts[1], parts[3]);
+      if (parts[2] === 'tappe' && parts[3] === 'nuova') return await renderStopForm(parts[1], null, parts[4]);
+      if (parts[2] === 'tappe' && parts[3] && parts[4] === 'modifica') return await renderStopForm(parts[1], parts[3]);
+      if (parts[2] === 'tappe' && parts[3]) return await renderStop(parts[1], parts[3]);
       if (parts[2] === 'prenotazioni' && parts[3] === 'nuova') return await renderBookingForm(parts[1]);
       if (parts[2] === 'prenotazioni' && parts[3] && parts[4] === 'modifica') return await renderBookingForm(parts[1], parts[3]);
       if (parts[2] === 'prenotazioni' && parts[3] && parts[4] === 'file' && parts[5]) return await renderViewer(parts[1], parts[3], parts[5]);
       if (parts[2] === 'prenotazioni' && parts[3]) return await renderBooking(parts[1], parts[3]);
       if (parts[2] === 'prenotazioni') return await renderBookings(parts[1]);
-      return await renderTrip(parts[1]);
+      return await renderToday(parts[1]);
     }
     return await renderHome();
   } catch (e) {
