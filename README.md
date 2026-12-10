@@ -5,5 +5,7 @@ App per i viaggi di famiglia (PWA per Android, ospitata gratis su GitHub Pages).
 ## Stato
 - Tappa 0: app vuota installabile ✅
 - Tappa 1: viaggi e partecipanti (crea, modifica, elimina), dati salvati sul telefono (IndexedDB), backup in un file da esportare e importare ✅
+- Tappa 2: spese e budget ✅
+- Tappa 3: prenotazioni (voli, alloggi, trasporti, biglietti) con foto/PDF del biglietto apribili offline ✅ (usa pdf.js, licenza Apache 2.0, in vendor/pdfjs)
 
 Per installarla: apri il sito con Chrome sul telefono → menu ⋮ → "Installa app" (o "Aggiungi a schermata Home").

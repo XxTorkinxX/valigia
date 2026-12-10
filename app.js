@@ -1,6 +1,8 @@
-import { getAllTrips, getTrip, saveTrip, saveTrips, deleteTrip } from './db.js';
+import { getAllTrips, getTrip, saveTrip, saveTrips, deleteTrip,
+  getFile, saveFile, saveFiles, deleteFile, getFilesOfTrip, deleteFilesOfTrip } from './db.js';
+import { prepareAttachment, blobToDataUrl, dataUrlToBlob } from './attachments.js';
 
-const APP_VERSION = '0.3 · tappa 2';
+const APP_VERSION = '0.4 · tappa 3';
 
 // ---------- Service worker e installazione ----------
 if ('serviceWorker' in navigator) {
@@ -32,6 +34,17 @@ const CATEGORIES = [
   { value: 'altro', label: 'Altro', icon: '📦' },
 ];
 const catOf = (v) => CATEGORIES.find((c) => c.value === v) || CATEGORIES[CATEGORIES.length - 1];
+const BOOKING_TYPES = [
+  { value: 'volo', label: 'Volo', icon: '✈️', cat: 'trasporti',
+    title: ['Volo', 'es. TAP TP833 Roma → Lisbona'], provider: 'Compagnia aerea', from: 'Aeroporto di partenza', to: 'Aeroporto di arrivo', start: 'Partenza', end: 'Arrivo' },
+  { value: 'alloggio', label: 'Alloggio', icon: '🏨', cat: 'alloggio',
+    title: ['Nome della struttura', 'es. Hotel Lisboa Centro'], provider: 'Prenotato su', from: 'Indirizzo', to: null, start: 'Check-in', end: 'Check-out' },
+  { value: 'trasporto', label: 'Trasporto', icon: '🚆', cat: 'trasporti',
+    title: ['Cosa', 'es. Treno Lisbona → Porto, auto a noleggio'], provider: 'Compagnia', from: 'Da', to: 'A', start: 'Partenza', end: 'Arrivo' },
+  { value: 'biglietto', label: 'Biglietto', icon: '🎟️', cat: 'attivita',
+    title: ['Cosa', 'es. Oceanario di Lisbona'], provider: 'Venditore', from: 'Luogo', to: null, start: 'Quando', end: 'Fine (facoltativa)' },
+];
+const typeOf = (v) => BOOKING_TYPES.find((t) => t.value === v) || BOOKING_TYPES[3];
 const COLORS = ['#2563eb', '#db2777', '#16a34a', '#ea580c', '#7c3aed', '#0891b2', '#ca8a04', '#dc2626'];
 
 // ---------- Utilità ----------
@@ -63,6 +76,15 @@ function parseAmount(str) {
 }
 const amountInput = (cents) => (cents ? (cents / 100).toFixed(2).replace('.', ',').replace(/,00$/, '') : '');
 const expensesOf = (trip) => (Array.isArray(trip.expenses) ? trip.expenses : []);
+const bookingsOf = (trip) => (Array.isArray(trip.bookings) ? trip.bookings : []);
+const bookingKey = (b) => b.startDate + (b.startTime || '00:00');
+const bookingEnd = (b) => b.endDate || b.startDate;
+const sortBookings = (list) => list.slice().sort((a, b) => bookingKey(a).localeCompare(bookingKey(b)) || a.createdAt.localeCompare(b.createdAt));
+const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s);
+const isTime = (s) => /^\d{2}:\d{2}$/.test(s);
+const shortDay = (d) => parseDate(d).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short' });
+const mapsLink = (q) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
+const safeLink = (u) => { const t = String(u || '').trim(); if (!t) return ''; const v = /^https?:\/\//i.test(t) ? t : `https://${t}`; try { return new URL(v).href; } catch { return ''; } };
 const totalOf = (list) => list.reduce((s, e) => s + e.amount, 0);
 const budgetLevel = (spent, budget) => (!budget ? '' : spent > budget ? 'over' : spent >= budget * 0.8 ? 'warn' : 'ok');
 function formatDay(d) {
@@ -168,17 +190,31 @@ function downloadJson(data, filename) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
-const backupData = (trips) => ({ app: 'valigia', formato: 1, esportatoIl: new Date().toISOString(), trips });
+// formato 2 (tappa 3): dentro il file ci sono anche gli allegati dei biglietti
+async function backupData(trips) {
+  const files = [];
+  for (const t of trips) {
+    for (const f of await getFilesOfTrip(t.id)) {
+      files.push({
+        id: f.id, tripId: f.tripId, name: f.name, mime: f.mime, createdAt: f.createdAt, totalPages: f.totalPages,
+        data: await blobToDataUrl(f.blob),
+        pages: await Promise.all((f.pages || []).map(blobToDataUrl)),
+      });
+    }
+  }
+  return { app: 'valigia', formato: 2, esportatoIl: new Date().toISOString(), trips, files };
+}
 const safeName = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'viaggio';
 
 async function exportAll() {
   const trips = await getAllTrips();
   if (!trips.length) { toast('Non ci sono viaggi da esportare'); return; }
-  downloadJson(backupData(trips), `valigia-backup-${todayStr()}.json`);
+  toast('Preparo il backup…');
+  downloadJson(await backupData(trips), `valigia-backup-${todayStr()}.json`);
   toast('Backup salvato nei Download');
 }
-function exportOne(trip) {
-  downloadJson(backupData([trip]), `valigia-${safeName(trip.name)}-${todayStr()}.json`);
+async function exportOne(trip) {
+  downloadJson(await backupData([trip]), `valigia-${safeName(trip.name)}-${todayStr()}.json`);
   toast('Backup salvato nei Download');
 }
 
@@ -192,7 +228,15 @@ function cleanImported(t) {
     e && typeof e.id === 'string' && Number.isInteger(e.amount) && e.amount > 0 &&
     /^\d{4}-\d{2}-\d{2}$/.test(e.date)) : [];
   const budget = Number.isInteger(t.budget) && t.budget > 0 ? t.budget : null;
-  return { ...t, expenses, budget };
+  const bookings = Array.isArray(t.bookings) ? t.bookings.filter((b) =>
+    b && typeof b.id === 'string' && typeof b.title === 'string' && BOOKING_TYPES.some((x) => x.value === b.type) &&
+    isDate(b.startDate)).map((b) => ({
+      ...b,
+      price: Number.isInteger(b.price) && b.price > 0 ? b.price : null,
+      files: Array.isArray(b.files) ? b.files.filter((f) => typeof f === 'string') : [],
+      createdAt: b.createdAt || new Date().toISOString(),
+    })) : [];
+  return { ...t, expenses, budget, bookings };
 }
 
 async function importFile(file) {
@@ -210,7 +254,18 @@ async function importFile(file) {
       'Importa');
     if (!ok) return;
   }
+  const ids = new Set(trips.map((t) => t.id));
+  const files = (Array.isArray(data.files) ? data.files : [])
+    .filter((f) => f && typeof f.id === 'string' && ids.has(f.tripId))
+    .map((f) => ({
+      id: f.id, tripId: f.tripId, name: String(f.name || 'allegato'), mime: String(f.mime || ''),
+      createdAt: f.createdAt, totalPages: f.totalPages,
+      blob: dataUrlToBlob(f.data), pages: (Array.isArray(f.pages) ? f.pages : []).map(dataUrlToBlob).filter(Boolean),
+    }))
+    .filter((f) => f.blob);
+  for (const t of trips) if (existing.has(t.id)) await deleteFilesOfTrip(t.id);
   await saveTrips(trips);
+  if (files.length) await saveFiles(files);
   toast(trips.length === 1 ? 'Importato 1 viaggio' : `Importati ${trips.length} viaggi`);
   render();
 }
@@ -379,7 +434,7 @@ function renderNew() {
         const trip = {
           id: uid(), name: draft.name, destination: draft.destination,
           startDate: draft.startDate, endDate: draft.endDate,
-          currency: 'EUR', participants: people, budget: null, expenses: [], createdAt: now,
+          currency: 'EUR', participants: people, budget: null, expenses: [], bookings: [], createdAt: now,
         };
         await saveTrip(trip);
         toast('Viaggio creato');
@@ -397,7 +452,7 @@ const TABS = [
   { key: 'oggi', label: 'Oggi', icon: '📅' },
   { key: 'itinerario', label: 'Itinerario', icon: '🗺️', soon: 4 },
   { key: 'esplora', label: 'Esplora', icon: '🧭', soon: 7 },
-  { key: 'prenotazioni', label: 'Prenotaz.', icon: '🎫', soon: 3 },
+  { key: 'prenotazioni', label: 'Prenotaz.', icon: '🎫' },
   { key: 'spese', label: 'Spese', icon: '💶' },
 ];
 function tabBar(id, active) {
@@ -412,7 +467,7 @@ function tabBar(id, active) {
     const b = e.target.closest('.tab');
     if (!b || b.dataset.k === active) return;
     const t = TABS.find((x) => x.key === b.dataset.k);
-    if (t.soon) { toast(`${t.label === 'Prenotaz.' ? 'Prenotazioni' : t.label}: arriva in una delle prossime tappe`); return; }
+    if (t.soon) { toast(`${t.label}: arriva in una delle prossime tappe`); return; }
     // Cambiare scheda non allunga la cronologia: Indietro riporta ai viaggi
     location.replace(t.key === 'oggi' ? base : `${base}/${t.key}`);
   };
@@ -456,6 +511,7 @@ async function renderTrip(id) {
       <div class="spend-row"><span>Totale viaggio</span><b>${money(spent)}</b></div>
       ${budgetBar(spent, trip.budget)}
     </a>
+    ${nextBookingsCard(trip)}
     <section class="card">
       <h2>Chi viaggia</h2>
       <ul class="people-list">
@@ -465,7 +521,7 @@ async function renderTrip(id) {
     </section>
     <section class="card soon">
       <h2>In arrivo</h2>
-      <p class="muted">Prenotazioni, itinerario e mappa arriveranno nelle prossime tappe.</p>
+      <p class="muted">Itinerario e mappa arriveranno nelle prossime tappe.</p>
     </section>
     <a class="fab with-tabs" href="#/viaggio/${encodeURIComponent(id)}/spese/nuova" aria-label="Aggiungi spesa">+</a>`;
   $app.appendChild(tabBar(id, 'oggi'));
@@ -661,13 +717,7 @@ async function renderExpenseForm(id, expId) {
     toast(existing ? 'Spesa modificata' : `Spesa aggiunta: ${money(amount)}`);
     goBackTo(`${base}/spese`);
     // Avvisi del budget: solo quando si supera la soglia, non a ogni spesa
-    if (trip.budget) {
-      if (before <= trip.budget && after > trip.budget) {
-        infoBox('Budget superato', `Avete speso ${money(after)}, cioè ${money(after - trip.budget)} oltre il budget di ${money(trip.budget)}.`);
-      } else if (before < trip.budget * 0.8 && after >= trip.budget * 0.8 && after <= trip.budget) {
-        infoBox('Attenzione al budget', `Avete già usato l'${Math.round((after / trip.budget) * 100)}% del budget. Restano ${money(trip.budget - after)}.`);
-      }
-    }
+    budgetWarning(trip, before, after);
   };
   document.getElementById('save').onclick = save;
   document.getElementById('exp-form').onsubmit = (e) => { e.preventDefault(); save(); };
@@ -680,6 +730,520 @@ async function renderExpenseForm(id, expId) {
     toast('Spesa eliminata');
     goBackTo(`${base}/spese`);
   };
+}
+
+// ---------- Prenotazioni (tappa 3) ----------
+// Le prenotazioni stanno dentro il record del viaggio (trip.bookings); i file allegati
+// stanno nell'archivio "files" e la prenotazione ne tiene solo gli id (booking.files).
+
+// Indirizzi temporanei delle immagini mostrate: si liberano a ogni cambio di schermata
+let liveUrls = [];
+function objUrl(blob) { const u = URL.createObjectURL(blob); liveUrls.push(u); return u; }
+function releaseUrls() { liveUrls.forEach((u) => URL.revokeObjectURL(u)); liveUrls = []; }
+
+function bookingWhen(b, which = 'start') {
+  const d = which === 'start' ? b.startDate : b.endDate;
+  const t = which === 'start' ? b.startTime : b.endTime;
+  if (!d) return '';
+  return `${shortDay(d)}${t ? `, ${t}` : ''}`;
+}
+function bookingPlaces(b) {
+  if (b.from && b.to) return `${esc(b.from)} → ${esc(b.to)}`;
+  return esc(b.from || b.to || '');
+}
+function bookingRow(base, b) {
+  const t = typeOf(b.type);
+  const nights = b.type === 'alloggio' && b.endDate && b.endDate > b.startDate ? daysBetween(b.startDate, b.endDate) : 0;
+  const time = b.type === 'alloggio'
+    ? `${shortDay(b.startDate)}${b.endDate && b.endDate !== b.startDate ? ` – ${shortDay(b.endDate)}` : ''}${nights ? ` · ${nights} ${nights === 1 ? 'notte' : 'notti'}` : ''}`
+    : `${b.startTime || 'Orario da definire'}${b.endTime ? ` – ${b.endTime}` : ''}${b.endDate && b.endDate !== b.startDate ? ` (${shortDay(b.endDate)})` : ''}`;
+  const places = bookingPlaces(b);
+  return `
+    <a class="bk-row" href="${base}/prenotazioni/${encodeURIComponent(b.id)}">
+      <span class="cat-icon">${t.icon}</span>
+      <div class="exp-main">
+        <div class="exp-title">${esc(b.title)}</div>
+        <div class="bk-sub">${time}</div>
+        ${places ? `<div class="bk-sub">${places}</div>` : ''}
+        ${b.code || b.files?.length ? `<div class="bk-tags">
+          ${b.code ? `<span class="code-chip">${esc(b.code)}</span>` : ''}
+          ${b.files?.length ? `<span class="muted">📎 ${b.files.length}</span>` : ''}
+        </div>` : ''}
+      </div>
+    </a>`;
+}
+
+// Riquadro nella scheda Oggi: le prossime prenotazioni
+function nextBookingsCard(trip) {
+  const today = todayStr();
+  const list = sortBookings(bookingsOf(trip)).filter((b) => bookingEnd(b) >= today);
+  const base = `#/viaggio/${encodeURIComponent(trip.id)}`;
+  if (!bookingsOf(trip).length) {
+    return `<a class="card spend-summary" href="${base}/prenotazioni"><h2>🎫 Prenotazioni</h2><p class="muted">Nessuna prenotazione. Tocca qui per aggiungere voli, alloggi e biglietti.</p></a>`;
+  }
+  if (!list.length) {
+    return `<a class="card spend-summary" href="${base}/prenotazioni"><h2>🎫 Prenotazioni</h2><p class="muted">Tutte le prenotazioni sono già passate.</p></a>`;
+  }
+  const shown = list.slice(0, 2);
+  return `
+    <section class="card">
+      <h2>🎫 Prossime prenotazioni</h2>
+      ${shown.map((b) => `
+        <a class="bk-mini" href="${base}/prenotazioni/${encodeURIComponent(b.id)}">
+          <span>${typeOf(b.type).icon}</span>
+          <div class="exp-main"><div class="exp-title">${esc(b.title)}</div>
+            <div class="bk-sub">${b.startDate === today ? 'Oggi' : shortDay(b.startDate)}${b.startTime ? `, ${b.startTime}` : ''}</div></div>
+          ${b.code ? `<span class="code-chip">${esc(b.code)}</span>` : ''}
+        </a>`).join('')}
+      <a class="link-more" href="${base}/prenotazioni">Tutte le prenotazioni (${bookingsOf(trip).length}) →</a>
+    </section>`;
+}
+
+// ---------- Scheda: elenco prenotazioni ----------
+async function renderBookings(id) {
+  const trip = await getTrip(id);
+  if (!trip) { location.replace('#/'); return; }
+  tripHeader(trip);
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
+  const today = todayStr();
+  const all = sortBookings(bookingsOf(trip));
+  const next = all.filter((b) => bookingEnd(b) >= today);
+  const past = all.filter((b) => bookingEnd(b) < today);
+  const paid = totalOf(all.filter((b) => b.price).map((b) => ({ amount: b.price })));
+
+  const days = [];
+  next.forEach((b) => {
+    let d = days[days.length - 1];
+    if (!d || d.date !== b.startDate) { d = { date: b.startDate, items: [] }; days.push(d); }
+    d.items.push(b);
+  });
+
+  $app.innerHTML = `
+    ${all.length ? `
+      <section class="card bk-summary">
+        <div class="bk-counts">${BOOKING_TYPES.map((t) => {
+          const n = all.filter((b) => b.type === t.value).length;
+          return n ? `<span>${t.icon} ${n} ${n === 1 ? t.label.toLowerCase() : { volo: 'voli', alloggio: 'alloggi', trasporto: 'trasporti', biglietto: 'biglietti' }[t.value]}</span>` : '';
+        }).join('')}</div>
+        ${paid ? `<div class="muted">Pagato in tutto: <b>${money(paid)}</b></div>` : ''}
+      </section>
+      ${days.map((d) => `
+        <section class="card day-card">
+          <div class="day-head"><b>${d.date === today ? 'Oggi · ' : ''}${formatDay(d.date)}</b></div>
+          ${d.items.map((b) => bookingRow(base, b)).join('')}
+        </section>`).join('')}
+      ${!next.length ? '<p class="muted center">Nessuna prenotazione in arrivo.</p>' : ''}
+      ${past.length ? `
+        <details class="card day-card past-box">
+          <summary>Già passate (${past.length})</summary>
+          ${past.slice().reverse().map((b) => bookingRow(base, b)).join('')}
+        </details>` : ''}
+    ` : `
+      <section class="card empty">
+        <div class="empty-icon">🎫</div>
+        <h2>Ancora nessuna prenotazione</h2>
+        <p>Tocca il pulsante <b>+</b> per aggiungere un volo, un alloggio, un treno o un biglietto. Puoi allegare la foto o il PDF del biglietto e aprirlo anche senza internet.</p>
+      </section>`}
+    <a class="fab with-tabs" href="${base}/prenotazioni/nuova" aria-label="Aggiungi prenotazione">+</a>`;
+  $app.appendChild(tabBar(id, 'prenotazioni'));
+}
+
+// ---------- Schermata: dettaglio prenotazione ----------
+async function renderBooking(id, bid) {
+  const trip = await getTrip(id);
+  if (!trip) { location.replace('#/'); return; }
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
+  const b = bookingsOf(trip).find((x) => x.id === bid);
+  if (!b) { location.replace(`${base}/prenotazioni`); return; }
+  const t = typeOf(b.type);
+  const bUrl = `${base}/prenotazioni/${encodeURIComponent(b.id)}`;
+  setHeader(t.label, {
+    back: `${base}/prenotazioni`,
+    action: `<a class="icon-btn" href="${bUrl}/modifica" aria-label="Modifica prenotazione">✏️</a>`,
+  });
+  const files = (await Promise.all((b.files || []).map(getFile))).filter(Boolean);
+  const expense = b.expenseId ? expensesOf(trip).find((e) => e.id === b.expenseId) : null;
+  const link = safeLink(b.link);
+
+  $app.innerHTML = `
+    <section class="card bk-head">
+      <div class="bk-big-icon">${t.icon}</div>
+      <div>
+        <h2>${esc(b.title)}</h2>
+        ${b.provider ? `<div class="muted">${esc(t.provider)}: ${esc(b.provider)}</div>` : ''}
+      </div>
+    </section>
+    ${b.code ? `
+      <section class="card code-card">
+        <div class="muted">Codice prenotazione</div>
+        <div class="code-big" id="code">${esc(b.code)}</div>
+        <button class="btn secondary" id="copy">📋 Copia il codice</button>
+      </section>` : ''}
+    ${files.length ? `
+      <section class="card">
+        <h2>Biglietti e documenti</h2>
+        <div class="thumbs">
+          ${files.map((f) => `
+            <a class="thumb" href="${bUrl}/file/${encodeURIComponent(f.id)}">
+              <img src="${objUrl(f.pages?.[0] || f.blob)}" alt="">
+              <span>${f.mime === 'application/pdf' ? 'PDF' : 'Foto'}</span>
+            </a>`).join('')}
+        </div>
+        <p class="muted small">Tocca per aprire a schermo intero. Funziona anche senza internet.</p>
+      </section>` : ''}
+    <section class="card">
+      <div class="info-row"><span class="muted">${t.start}</span><b>${bookingWhen(b, 'start')}</b></div>
+      ${b.endDate ? `<div class="info-row"><span class="muted">${t.end.replace(' (facoltativa)', '')}</span><b>${bookingWhen(b, 'end')}</b></div>` : ''}
+      ${b.from ? `<div class="info-row"><span class="muted">${t.from}</span><a class="place" href="${mapsLink(b.from)}" target="_blank" rel="noopener">${esc(b.from)} <span>🗺️</span></a></div>` : ''}
+      ${b.to ? `<div class="info-row"><span class="muted">${t.to}</span><a class="place" href="${mapsLink(b.to)}" target="_blank" rel="noopener">${esc(b.to)} <span>🗺️</span></a></div>` : ''}
+      ${b.price ? `<div class="info-row"><span class="muted">Prezzo pagato</span><b>${money(b.price)}</b></div>` : ''}
+      ${b.note ? `<div class="note">${esc(b.note)}</div>` : ''}
+    </section>
+    ${link ? `<a class="btn secondary block gap" href="${esc(link)}" target="_blank" rel="noopener">🌐 Apri il sito della prenotazione</a>` : ''}
+    ${b.price ? (expense
+      ? `<p class="muted center">✅ Già segnata nelle spese (${money(expense.amount)})</p>`
+      : '<button class="btn secondary block gap" id="to-exp">💶 Aggiungi alle spese</button>') : ''}
+    <button class="btn secondary block gap" id="add-file">📎 Allega foto o PDF</button>
+    <input type="file" id="file-in" accept="image/*,application/pdf" hidden>
+    <button class="btn danger block gap" id="del">🗑️ Elimina prenotazione</button>`;
+
+  const copy = document.getElementById('copy');
+  if (copy) copy.onclick = () => copyText(b.code);
+  const toExp = document.getElementById('to-exp');
+  if (toExp) toExp.onclick = async () => { if (await offerExpense(trip, b, true)) render(); };
+  const fileIn = document.getElementById('file-in');
+  document.getElementById('add-file').onclick = () => fileIn.click();
+  fileIn.onchange = async () => {
+    const f = fileIn.files[0];
+    fileIn.value = '';
+    if (!f) return;
+    const prepared = await prepareWithFeedback(f);
+    if (!prepared) return;
+    const rec = { id: uid(), tripId: id, ...prepared, createdAt: new Date().toISOString() };
+    await saveFile(rec);
+    b.files = [...(b.files || []), rec.id];
+    await saveTrip(trip);
+    toast('Allegato salvato');
+    render();
+  };
+  document.getElementById('del').onclick = () => deleteBooking(trip, b);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Codice copiato');
+  } catch {
+    const el = document.getElementById('code');
+    if (el) { const r = document.createRange(); r.selectNodeContents(el); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); }
+    toast('Tieni premuto sul codice per copiarlo');
+  }
+}
+
+// Mostra "Preparo il file…" mentre riduce la foto o legge il PDF
+async function prepareWithFeedback(file) {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = '<div class="modal center"><div class="spinner"></div><p>Preparo il file…</p></div>';
+  document.body.appendChild(wrap);
+  try {
+    return await prepareAttachment(file);
+  } catch (e) {
+    console.error(e);
+    wrap.remove();
+    await infoBox('File non allegato', e.message || 'Questo file non si riesce ad aprire.');
+    return null;
+  } finally {
+    wrap.remove();
+  }
+}
+
+async function deleteBooking(trip, b) {
+  const ok = await confirmBox(`Eliminare "${b.title}"? Anche gli allegati verranno cancellati.`, 'Elimina', true);
+  if (!ok) return;
+  const expense = b.expenseId ? expensesOf(trip).find((e) => e.id === b.expenseId) : null;
+  if (expense && await confirmBox(`Togliere anche la spesa collegata di ${money(expense.amount)}?`, 'Togli la spesa')) {
+    trip.expenses = expensesOf(trip).filter((e) => e !== expense);
+  }
+  for (const fid of b.files || []) await deleteFile(fid);
+  trip.bookings = bookingsOf(trip).filter((x) => x !== b);
+  await saveTrip(trip);
+  toast('Prenotazione eliminata');
+  location.replace(`#/viaggio/${encodeURIComponent(trip.id)}/prenotazioni`);
+}
+
+// Propone di segnare il prezzo della prenotazione tra le spese. Restituisce true se l'ha aggiunta.
+function offerExpense(trip, b, direct = false) {
+  return new Promise((resolve) => {
+    const payers = trip.participants;
+    let payerId = payers.some((p) => p.id === trip.lastPayerId) ? trip.lastPayerId : payers[0].id;
+    const cat = catOf(typeOf(b.type).cat);
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-wrap';
+    wrap.innerHTML = `
+      <div class="modal" role="dialog" aria-modal="true">
+        <h2>${direct ? 'Aggiungi alle spese' : 'Aggiungere anche alle spese?'}</h2>
+        <p>${money(b.price)} in <b>${cat.icon} ${cat.short || cat.label}</b>, così il totale del viaggio comprende anche questa prenotazione.</p>
+        ${payers.length > 1 ? `
+          <p class="muted small">Chi ha pagato?</p>
+          <div class="chips" id="o-payers">
+            ${payers.map((p) => `<button type="button" class="chip ${p.id === payerId ? 'on' : ''}" data-v="${p.id}" style="--c:${p.color}"><span class="dot sm" style="background:${p.color}"></span>${esc(p.name)}</button>`).join('')}
+          </div>` : ''}
+        <div class="row gap-top">
+          <button class="btn secondary" data-a="no">${direct ? 'Annulla' : 'No, grazie'}</button>
+          <button class="btn" data-a="ok">Aggiungi</button>
+        </div>
+      </div>`;
+    const box = wrap.querySelector('#o-payers');
+    if (box) box.onclick = (e) => {
+      const c = e.target.closest('button');
+      if (!c) return;
+      payerId = c.dataset.v;
+      box.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === c));
+    };
+    wrap.addEventListener('click', async (e) => {
+      const a = e.target.dataset.a;
+      if (!a && e.target !== wrap) return;
+      wrap.remove();
+      if (a !== 'ok') { resolve(false); return; }
+      const exp = {
+        id: uid(), amount: b.price, currency: 'EUR', category: cat.value, payerId,
+        date: todayStr(), time: nowTime(), note: b.title.slice(0, 60), bookingId: b.id, createdAt: new Date().toISOString(),
+      };
+      const before = totalOf(expensesOf(trip));
+      trip.expenses = [...expensesOf(trip), exp];
+      trip.lastPayerId = payerId;
+      b.expenseId = exp.id;
+      await saveTrip(trip);
+      toast(`Spesa aggiunta: ${money(b.price)}`);
+      budgetWarning(trip, before, before + b.price);
+      resolve(true);
+    });
+    document.body.appendChild(wrap);
+  });
+}
+
+// ---------- Schermata: nuova prenotazione / modifica ----------
+async function renderBookingForm(id, bid) {
+  const trip = await getTrip(id);
+  if (!trip) { location.replace('#/'); return; }
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
+  const list = bookingsOf(trip);
+  const existing = bid ? list.find((b) => b.id === bid) : null;
+  if (bid && !existing) { location.replace(`${base}/prenotazioni`); return; }
+  setHeader(existing ? 'Modifica prenotazione' : 'Nuova prenotazione', { back: existing ? `${base}/prenotazioni/${encodeURIComponent(bid)}` : `${base}/prenotazioni` });
+
+  const d = existing ? { ...existing, price: amountInput(existing.price) } : {
+    type: '', title: '', provider: '', from: '', to: '', startDate: trip.startDate, startTime: '',
+    endDate: '', endTime: '', code: '', link: '', price: '', note: '',
+  };
+  // Allegati: quelli già salvati (id) e quelli nuovi (in memoria finché non si salva)
+  const kept = (await Promise.all((existing?.files || []).map(getFile))).filter(Boolean);
+  const added = [];
+  const removed = [];
+
+  function readFields() {
+    const v = (k) => { const el = document.getElementById(`b-${k}`); return el ? el.value : d[k]; };
+    ['title', 'provider', 'from', 'to', 'startDate', 'startTime', 'endDate', 'endTime', 'code', 'link', 'price', 'note'].forEach((k) => { d[k] = v(k); });
+  }
+
+  function draw() {
+    const t = d.type ? typeOf(d.type) : null;
+    $app.innerHTML = `
+      <form class="form" id="bk-form" novalidate>
+        <section class="card">
+          <h2>Che cosa hai prenotato?</h2>
+          <div class="choice-grid four" id="types">
+            ${BOOKING_TYPES.map((x) => `<button type="button" class="choice ${x.value === d.type ? 'on' : ''}" data-v="${x.value}"><span>${x.icon}</span>${x.label}</button>`).join('')}
+          </div>
+        </section>
+        ${t ? `
+          <section class="card">
+            <label>${t.title[0]}<input type="text" id="b-title" value="${esc(d.title)}" placeholder="${esc(t.title[1])}" maxlength="80"></label>
+            <label>${t.from}<input type="text" id="b-from" value="${esc(d.from)}" maxlength="120"></label>
+            ${t.to ? `<label>${t.to}<input type="text" id="b-to" value="${esc(d.to)}" maxlength="120"></label>` : ''}
+            <div class="two">
+              <label>${t.start}<input type="date" id="b-startDate" value="${d.startDate}"></label>
+              <label>Ora<input type="time" id="b-startTime" value="${d.startTime}"></label>
+            </div>
+            <div class="two">
+              <label>${t.end}<input type="date" id="b-endDate" value="${d.endDate}" min="${d.startDate}"></label>
+              <label>Ora<input type="time" id="b-endTime" value="${d.endTime}"></label>
+            </div>
+          </section>
+          <section class="card">
+            <label>Codice prenotazione<input type="text" id="b-code" value="${esc(d.code)}" placeholder="es. XK7P2Q" maxlength="40" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>
+            <label>Prezzo pagato (facoltativo)
+              <div class="amount-wrap small"><input type="text" inputmode="decimal" id="b-price" value="${esc(d.price)}" placeholder="0,00" autocomplete="off"><span>€</span></div>
+            </label>
+          </section>
+          <section class="card">
+            <h2>Biglietto o conferma</h2>
+            <div class="thumbs" id="thumbs"></div>
+            <button type="button" class="btn secondary" id="add-file">📎 Allega foto o PDF</button>
+            <input type="file" id="file-in" accept="image/*,application/pdf" hidden>
+            <p class="muted small">Puoi fotografare il biglietto o scegliere il PDF della conferma. Le foto vengono ridotte per occupare poco spazio.</p>
+          </section>
+          <details class="card" ${d.provider || d.link || d.note ? 'open' : ''}>
+            <summary>Altri dettagli (facoltativi)</summary>
+            <label>${t.provider}<input type="text" id="b-provider" value="${esc(d.provider)}" maxlength="60"></label>
+            <label>Sito o link della prenotazione<input type="url" id="b-link" value="${esc(d.link)}" placeholder="https://…" maxlength="500" inputmode="url"></label>
+            <label>Note<textarea id="b-note" rows="3" maxlength="500" placeholder="es. bagaglio da stiva incluso, posti 12A-12B">${esc(d.note)}</textarea></label>
+          </details>
+          <p class="error" id="err" hidden></p>
+          ${existing ? '<button type="button" class="btn danger block" id="del">🗑️ Elimina prenotazione</button>' : ''}
+        ` : '<p class="muted center">Scegli il tipo per continuare.</p>'}
+      </form>
+      ${t ? `<div class="bottom-actions"><button class="btn" id="save">${existing ? 'Salva modifiche' : 'Salva prenotazione'}</button></div>` : ''}`;
+
+    document.getElementById('types').onclick = (e) => {
+      const btn = e.target.closest('button');
+      if (!btn || btn.dataset.v === d.type) return;
+      const first = !d.type;
+      if (d.type) readFields();
+      d.type = btn.dataset.v;
+      draw();
+      if (first) document.getElementById('b-title').focus();
+    };
+    if (!t) return;
+    drawThumbs();
+    const sd = document.getElementById('b-startDate'), ed = document.getElementById('b-endDate');
+    sd.onchange = () => { ed.min = sd.value; if (ed.value && ed.value < sd.value) ed.value = ''; };
+    const fileIn = document.getElementById('file-in');
+    document.getElementById('add-file').onclick = () => fileIn.click();
+    fileIn.onchange = async () => {
+      const f = fileIn.files[0];
+      fileIn.value = '';
+      if (!f) return;
+      const prepared = await prepareWithFeedback(f);
+      if (prepared) { added.push({ id: uid(), ...prepared }); drawThumbs(); }
+    };
+    document.getElementById('save').onclick = save;
+    document.getElementById('bk-form').onsubmit = (e) => { e.preventDefault(); save(); };
+    const del = document.getElementById('del');
+    if (del) del.onclick = () => deleteBooking(trip, existing);
+  }
+
+  function drawThumbs() {
+    const box = document.getElementById('thumbs');
+    const all = [...kept.map((f) => ({ f, isNew: false })), ...added.map((f) => ({ f, isNew: true }))];
+    box.innerHTML = all.map(({ f }) => `
+      <div class="thumb">
+        <img src="${objUrl(f.pages?.[0] || f.blob)}" alt="">
+        <span>${f.mime === 'application/pdf' ? 'PDF' : 'Foto'}</span>
+        <button type="button" class="thumb-x" data-id="${f.id}" aria-label="Togli allegato">✕</button>
+      </div>`).join('');
+    box.hidden = !all.length;
+    box.onclick = (e) => {
+      const x = e.target.closest('.thumb-x');
+      if (!x) return;
+      const i = added.findIndex((f) => f.id === x.dataset.id);
+      if (i >= 0) added.splice(i, 1);
+      const k = kept.findIndex((f) => f.id === x.dataset.id);
+      if (k >= 0) removed.push(...kept.splice(k, 1));
+      drawThumbs();
+    };
+  }
+
+  async function save() {
+    readFields();
+    const err = (msg) => { const el = document.getElementById('err'); el.textContent = msg; el.hidden = false; el.scrollIntoView({ block: 'center' }); };
+    const title = d.title.trim();
+    if (!title) return err('Scrivi il nome della prenotazione.');
+    if (!isDate(d.startDate)) return err(`Scegli la data (${typeOf(d.type).start.toLowerCase()}).`);
+    if (d.endDate && d.endDate < d.startDate) return err('La fine non può essere prima dell\'inizio.');
+    let price = null;
+    if (d.price.trim()) { price = parseAmount(d.price); if (!price) return err('Il prezzo non è valido: scrivi per esempio 120 oppure 89,90.'); }
+    const t = typeOf(d.type);
+    const rec = {
+      type: d.type, title, provider: d.provider.trim(), from: d.from.trim(), to: t.to ? d.to.trim() : '',
+      startDate: d.startDate, startTime: isTime(d.startTime) ? d.startTime : '',
+      endDate: isDate(d.endDate) ? d.endDate : '', endTime: isDate(d.endDate) && isTime(d.endTime) ? d.endTime : '',
+      code: d.code.trim(), link: d.link.trim(), price, note: d.note.trim(),
+    };
+    const now = new Date().toISOString();
+    for (const f of added) await saveFile({ ...f, tripId: id, createdAt: now });
+    for (const f of removed) await deleteFile(f.id);
+    const files = [...kept.map((f) => f.id), ...added.map((f) => f.id)];
+    let booking;
+    let priceChanged = false;
+    if (existing) {
+      priceChanged = existing.price !== price;
+      booking = Object.assign(existing, rec, { files });
+    } else {
+      booking = { id: uid(), ...rec, files, expenseId: null, createdAt: now };
+      trip.bookings = [...list, booking];
+    }
+    // Se la spesa collegata esiste e il prezzo è cambiato, la aggiorna
+    const linked = booking.expenseId ? expensesOf(trip).find((e) => e.id === booking.expenseId) : null;
+    if (linked && priceChanged && price) linked.amount = price;
+    await saveTrip(trip);
+    toast(existing ? 'Prenotazione salvata' : 'Prenotazione aggiunta');
+    goBackTo(existing ? `${base}/prenotazioni/${encodeURIComponent(booking.id)}` : `${base}/prenotazioni`);
+    if (price && !linked) {
+      if (await offerExpense(trip, booking)) render();
+    } else if (linked && priceChanged && price) {
+      toast(`Aggiornata anche la spesa: ${money(price)}`);
+    }
+  }
+  draw();
+}
+
+// ---------- Schermata: biglietto a schermo intero ----------
+let wakeLock = null;
+let viewerOn = false;
+function leaveViewer() {
+  if (!viewerOn) return;
+  viewerOn = false;
+  document.body.classList.remove('viewer-mode');
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+}
+async function renderViewer(id, bid, fid) {
+  const trip = await getTrip(id);
+  const base = `#/viaggio/${encodeURIComponent(id)}/prenotazioni/${encodeURIComponent(bid)}`;
+  const b = trip && bookingsOf(trip).find((x) => x.id === bid);
+  const f = b && (b.files || []).includes(fid) ? await getFile(fid) : null;
+  if (!f) { location.replace(base); return; }
+  viewerOn = true;
+  document.body.classList.add('viewer-mode');
+  const imgs = f.pages?.length ? f.pages : [f.blob];
+  const isPdf = f.mime === 'application/pdf';
+  $app.innerHTML = `
+    <div class="viewer" id="viewer">
+      <div class="viewer-bar">
+        <button class="icon-btn" id="v-close" aria-label="Chiudi">✕</button>
+        <span class="viewer-title">${esc(b.title)}</span>
+        ${b.code ? `<button class="code-chip big" id="v-code">${esc(b.code)}</button>` : ''}
+      </div>
+      <div class="viewer-pages" id="v-pages">
+        ${imgs.map((blob) => `<img src="${objUrl(blob)}" alt="Biglietto">`).join('')}
+      </div>
+      <div class="viewer-hint">Tocca per ingrandire${isPdf ? ' · <button class="linklike" id="v-pdf">Apri il PDF originale</button>' : ''}</div>
+      ${isPdf && f.totalPages > imgs.length ? `<p class="viewer-hint">Mostrate le prime ${imgs.length} pagine su ${f.totalPages}.</p>` : ''}
+    </div>`;
+  document.getElementById('v-close').onclick = () => goBackTo(base);
+  const pages = document.getElementById('v-pages');
+  pages.onclick = (e) => { if (e.target.tagName === 'IMG') pages.classList.toggle('zoomed'); };
+  const code = document.getElementById('v-code');
+  if (code) code.onclick = () => copyText(b.code);
+  const pdf = document.getElementById('v-pdf');
+  if (pdf) pdf.onclick = () => window.open(objUrl(f.blob), '_blank');
+  // Lo schermo resta acceso mentre si mostra il biglietto
+  try { if (navigator.wakeLock) wakeLock = await navigator.wakeLock.request('screen'); } catch { /* non disponibile */ }
+}
+document.addEventListener('visibilitychange', async () => {
+  if (viewerOn && document.visibilityState === 'visible' && navigator.wakeLock && (!wakeLock || wakeLock.released)) {
+    try { wakeLock = await navigator.wakeLock.request('screen'); } catch { /* niente */ }
+  }
+});
+
+function budgetWarning(trip, before, after) {
+  if (!trip.budget) return;
+  if (before <= trip.budget && after > trip.budget) {
+    infoBox('Budget superato', `Avete speso ${money(after)}, cioè ${money(after - trip.budget)} oltre il budget di ${money(trip.budget)}.`);
+  } else if (before < trip.budget * 0.8 && after >= trip.budget * 0.8 && after <= trip.budget) {
+    infoBox('Attenzione al budget', `Avete già usato l'${Math.round((after / trip.budget) * 100)}% del budget. Restano ${money(trip.budget - after)}.`);
+  }
 }
 
 // Torna alla schermata precedente se ci siamo arrivati dall'app, altrimenti va alla pagina indicata
@@ -757,6 +1321,8 @@ async function renderEdit(id) {
 async function render() {
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
+  leaveViewer();
+  releaseUrls();
   window.scrollTo(0, 0);
   try {
     if (parts[0] === 'nuovo') return renderNew();
@@ -765,6 +1331,11 @@ async function render() {
       if (parts[2] === 'spese' && parts[3] === 'nuova') return await renderExpenseForm(parts[1]);
       if (parts[2] === 'spese' && parts[3]) return await renderExpenseForm(parts[1], parts[3]);
       if (parts[2] === 'spese') return await renderExpenses(parts[1]);
+      if (parts[2] === 'prenotazioni' && parts[3] === 'nuova') return await renderBookingForm(parts[1]);
+      if (parts[2] === 'prenotazioni' && parts[3] && parts[4] === 'modifica') return await renderBookingForm(parts[1], parts[3]);
+      if (parts[2] === 'prenotazioni' && parts[3] && parts[4] === 'file' && parts[5]) return await renderViewer(parts[1], parts[3], parts[5]);
+      if (parts[2] === 'prenotazioni' && parts[3]) return await renderBooking(parts[1], parts[3]);
+      if (parts[2] === 'prenotazioni') return await renderBookings(parts[1]);
       return await renderTrip(parts[1]);
     }
     return await renderHome();

@@ -1,5 +1,5 @@
-const CACHE = 'valigia-v3';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'db.js', 'manifest.webmanifest',
+const CACHE = 'valigia-v4';
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'db.js', 'attachments.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)));
