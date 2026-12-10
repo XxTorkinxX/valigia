@@ -1,8 +1,8 @@
-const CACHE = 'valigia-v5';
+const CACHE = 'valigia-v6';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'db.js', 'attachments.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
   self.skipWaiting();
 });
 self.addEventListener('activate', (e) => {
@@ -10,11 +10,11 @@ self.addEventListener('activate', (e) => {
     Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))));
   self.clients.claim();
 });
-// Prima la rete, poi la copia salvata se sei offline
+// Prima la rete (chiedendo sempre la versione nuova, non quella tenuta da Chrome), poi la copia salvata se sei offline
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   e.respondWith(
-    fetch(e.request).then((res) => {
+    fetch(e.request, { cache: 'no-cache' }).then((res) => {
       const copy = res.clone();
       caches.open(CACHE).then((c) => c.put(e.request, copy));
       return res;

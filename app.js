@@ -2,7 +2,7 @@ import { getAllTrips, getTrip, saveTrip, saveTrips, deleteTrip,
   getFile, saveFile, saveFiles, deleteFile, getFilesOfTrip, deleteFilesOfTrip } from './db.js';
 import { prepareAttachment, blobToDataUrl, dataUrlToBlob } from './attachments.js';
 
-const APP_VERSION = '0.5 · tappa 4';
+const APP_VERSION = '0.5.1 · tappa 4';
 
 // ---------- Service worker e installazione ----------
 if ('serviceWorker' in navigator) {
