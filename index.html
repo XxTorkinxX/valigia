@@ -12,22 +12,9 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="topbar">
-    <h1>🧳 Valigia</h1>
-  </header>
-  <main class="content">
-    <section class="card">
-      <h2>Benvenuto!</h2>
-      <p>Questa è la prima versione dell'app: per ora è vuota, ma è già installabile sul telefono.</p>
-      <p>Nelle prossime tappe arriveranno viaggi, spese, prenotazioni, itinerario e mappa.</p>
-    </section>
-    <section class="card" id="install-card" hidden>
-      <h2>Installa l'app</h2>
-      <p>Aggiungila alla schermata Home per aprirla come un'app vera.</p>
-      <button id="install-btn" class="btn">Installa Valigia</button>
-    </section>
-    <p class="version">Versione 0.1 · tappa 0</p>
-  </main>
-  <script src="app.js"></script>
+  <header class="topbar" id="topbar"><h1>🧳 Valigia</h1></header>
+  <main class="content" id="app"></main>
+  <noscript><p class="content">Per usare Valigia serve JavaScript attivo.</p></noscript>
+  <script type="module" src="app.js"></script>
 </body>
 </html>
