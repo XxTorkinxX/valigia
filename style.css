@@ -63,3 +63,57 @@ a { color:inherit; text-decoration:none; }
 .modal-wrap { position:fixed; inset:0; background:rgba(15,23,42,.5); display:flex; align-items:center; justify-content:center; padding:20px; z-index:40; }
 .modal { background:#fff; border-radius:16px; padding:20px; max-width:420px; width:100%; }
 .modal p { line-height:1.5; margin:0 0 16px; font-size:1.05rem; }
+/* ---------- Tappa 2: schede in basso e spese ---------- */
+.tabbar { position:fixed; left:0; right:0; bottom:0; z-index:20; display:flex; background:#fff; box-shadow:0 -2px 8px rgba(0,0,0,.08); padding-bottom:env(safe-area-inset-bottom); }
+.tab { flex:1; display:flex; flex-direction:column; align-items:center; gap:2px; padding:8px 2px 10px; background:none; border:0; font-family:inherit; color:var(--muted); font-size:.72rem; cursor:pointer; }
+.tab-icon { font-size:1.35rem; line-height:1.2; }
+.tab.on { color:var(--primary); font-weight:700; }
+.tab.on .tab-icon { background:#e0f2fe; border-radius:14px; padding:0 14px; }
+.tab.soon { opacity:.45; }
+.fab.with-tabs { bottom:calc(84px + env(safe-area-inset-bottom)); }
+.spend-summary h2 { margin-bottom:8px; }
+.spend-row { display:flex; justify-content:space-between; padding:4px 0; }
+.total-card { text-align:center; }
+.big-total { font-size:2.3rem; font-weight:800; margin:2px 0 12px; }
+.total-card .bar-meta { text-align:left; }
+.total-card .btn { margin-top:12px; }
+.bar { height:14px; border-radius:7px; background:var(--line); overflow:hidden; margin:10px 0 6px; }
+.bar span { display:block; height:100%; border-radius:7px; background:#16a34a; transition:width .3s; }
+.bar.warn span { background:#ea580c; }
+.bar.over span { background:var(--danger); }
+.bar-meta { display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:.9rem; color:var(--muted); }
+.bar-meta b.ok { color:#166534; }
+.bar-meta b.warn { color:#c2410c; }
+.bar-meta b.over { color:var(--danger); }
+.cat-row { display:flex; align-items:center; gap:12px; padding:6px 0; }
+.cat-icon { flex:none; width:40px; height:40px; border-radius:12px; background:#f1f5f9; display:flex; align-items:center; justify-content:center; font-size:1.3rem; }
+.cat-main { flex:1; min-width:0; }
+.cat-line { display:flex; justify-content:space-between; gap:8px; margin-bottom:5px; }
+.mini-bar { height:6px; border-radius:3px; background:var(--line); overflow:hidden; }
+.mini-bar span { display:block; height:100%; background:var(--primary); border-radius:3px; }
+.amount { margin-left:auto; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.section-title { font-size:1.1rem; margin:22px 4px 10px; }
+.day-card { padding-top:12px; padding-bottom:6px; }
+.day-head { display:flex; justify-content:space-between; padding-bottom:8px; border-bottom:1px solid var(--line); }
+.exp-row { display:flex; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--line); }
+.exp-row:last-child { border-bottom:0; }
+.exp-row:active { background:#f8fafc; }
+.exp-main { flex:1; min-width:0; }
+.exp-title { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.exp-sub { color:var(--muted); font-size:.88rem; display:flex; align-items:center; gap:6px; }
+.dot.sm { width:10px; height:10px; margin-top:0; }
+.amount-label { margin-bottom:0 !important; }
+.amount-wrap { display:flex; align-items:center; gap:8px; margin-top:6px; }
+.form .amount-wrap input { margin-top:0; font-size:2rem; font-weight:700; text-align:right; padding:10px 12px; }
+.amount-wrap span { font-size:1.8rem; font-weight:700; color:var(--muted); }
+.choice-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+.choice { display:flex; flex-direction:column; align-items:center; gap:4px; padding:12px 4px; border:2px solid var(--line); border-radius:14px; background:#fff; font-family:inherit; font-size:.9rem; color:var(--text); cursor:pointer; }
+.choice span { font-size:1.6rem; }
+.choice.on { border-color:var(--primary); background:#e0f2fe; font-weight:700; }
+.chips { display:flex; flex-wrap:wrap; gap:8px; }
+.chip { display:inline-flex; align-items:center; gap:8px; padding:10px 16px; border:2px solid var(--line); border-radius:999px; background:#fff; font-family:inherit; font-size:1rem; color:var(--text); cursor:pointer; }
+.chip.on { border-color:var(--c, var(--primary)); background:#f0f9ff; font-weight:700; }
+details.card summary { font-weight:600; cursor:pointer; padding:4px 0; }
+details.card[open] summary { margin-bottom:12px; }
+.modal h2 { margin:0 0 8px; font-size:1.2rem; }
+.modal.form label { margin-bottom:10px; }

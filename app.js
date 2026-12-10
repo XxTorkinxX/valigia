@@ -1,6 +1,6 @@
 import { getAllTrips, getTrip, saveTrip, saveTrips, deleteTrip } from './db.js';
 
-const APP_VERSION = '0.2 · tappa 1';
+const APP_VERSION = '0.3 · tappa 2';
 
 // ---------- Service worker e installazione ----------
 if ('serviceWorker' in navigator) {
@@ -23,6 +23,15 @@ const AGE_BANDS = [
   { value: '11-17', label: 'Ragazzo 11-17' },
   { value: 'over65', label: 'Over 65' },
 ];
+const CATEGORIES = [
+  { value: 'alloggio', label: 'Alloggio', icon: '🏨' },
+  { value: 'trasporti', label: 'Trasporti', icon: '🚆' },
+  { value: 'cibo', label: 'Cibo', icon: '🍝' },
+  { value: 'attivita', label: 'Attività e biglietti', short: 'Attività', icon: '🎟️' },
+  { value: 'shopping', label: 'Shopping', icon: '🛍️' },
+  { value: 'altro', label: 'Altro', icon: '📦' },
+];
+const catOf = (v) => CATEGORIES.find((c) => c.value === v) || CATEGORIES[CATEGORIES.length - 1];
 const COLORS = ['#2563eb', '#db2777', '#16a34a', '#ea580c', '#7c3aed', '#0891b2', '#ca8a04', '#dc2626'];
 
 // ---------- Utilità ----------
@@ -38,6 +47,28 @@ function todayStr() {
 }
 const DAY = 86400000;
 const daysBetween = (a, b) => Math.round((parseDate(b) - parseDate(a)) / DAY);
+const nowTime = () => new Date().toTimeString().slice(0, 5);
+
+// ---------- Soldi (gli importi sono salvati in centesimi, così i conti tornano sempre) ----------
+const moneyFmt = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' });
+const money = (cents) => moneyFmt.format((cents || 0) / 100);
+// "12,50" o "12.5" -> 1250 centesimi; null se non è un importo valido
+function parseAmount(str) {
+  let t = String(str ?? '').trim().replace(/\s|€/g, '');
+  if (!t) return null;
+  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.'); // 1.250,50 -> 1250.50
+  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+  const cents = Math.round(parseFloat(t) * 100);
+  return cents > 0 && cents < 100000000 ? cents : null;
+}
+const amountInput = (cents) => (cents ? (cents / 100).toFixed(2).replace('.', ',').replace(/,00$/, '') : '');
+const expensesOf = (trip) => (Array.isArray(trip.expenses) ? trip.expenses : []);
+const totalOf = (list) => list.reduce((s, e) => s + e.amount, 0);
+const budgetLevel = (spent, budget) => (!budget ? '' : spent > budget ? 'over' : spent >= budget * 0.8 ? 'warn' : 'ok');
+function formatDay(d) {
+  const s = parseDate(d).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
 
 function formatRange(start, end) {
   const s = parseDate(start), e = parseDate(end);
@@ -103,6 +134,24 @@ function confirmBox(message, okLabel = 'Conferma', danger = false) {
   });
 }
 
+// Avviso con un solo pulsante
+function infoBox(title, message) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-wrap';
+    wrap.innerHTML = `
+      <div class="modal" role="alertdialog" aria-modal="true">
+        <h2>${esc(title)}</h2>
+        <p>${esc(message)}</p>
+        <button class="btn" data-a="ok">Ho capito</button>
+      </div>`;
+    wrap.addEventListener('click', (e) => {
+      if (e.target.dataset.a || e.target === wrap) { wrap.remove(); resolve(); }
+    });
+    document.body.appendChild(wrap);
+  });
+}
+
 function setHeader(title, { back = null, action = '' } = {}) {
   document.getElementById('topbar').innerHTML = `
     ${back ? `<a class="icon-btn" href="${back}" aria-label="Indietro">←</a>` : ''}
@@ -137,11 +186,19 @@ function isValidTrip(t) {
   return t && typeof t.id === 'string' && typeof t.name === 'string' &&
     /^\d{4}-\d{2}-\d{2}$/.test(t.startDate) && /^\d{4}-\d{2}-\d{2}$/.test(t.endDate) && Array.isArray(t.participants);
 }
+// Tiene solo le spese scritte bene (i backup della tappa 1 non ne hanno: va bene lo stesso)
+function cleanImported(t) {
+  const expenses = Array.isArray(t.expenses) ? t.expenses.filter((e) =>
+    e && typeof e.id === 'string' && Number.isInteger(e.amount) && e.amount > 0 &&
+    /^\d{4}-\d{2}-\d{2}$/.test(e.date)) : [];
+  const budget = Number.isInteger(t.budget) && t.budget > 0 ? t.budget : null;
+  return { ...t, expenses, budget };
+}
 
 async function importFile(file) {
   let data;
   try { data = JSON.parse(await file.text()); } catch { toast('Questo file non è un backup di Valigia'); return; }
-  const trips = Array.isArray(data?.trips) ? data.trips.filter(isValidTrip) : [];
+  const trips = Array.isArray(data?.trips) ? data.trips.filter(isValidTrip).map(cleanImported) : [];
   if (data?.app !== 'valigia' || !trips.length) { toast('Questo file non è un backup di Valigia'); return; }
   const existing = new Set((await getAllTrips()).map((t) => t.id));
   const dup = trips.filter((t) => existing.has(t.id)).length;
@@ -322,7 +379,7 @@ function renderNew() {
         const trip = {
           id: uid(), name: draft.name, destination: draft.destination,
           startDate: draft.startDate, endDate: draft.endDate,
-          currency: 'EUR', participants: people, createdAt: now,
+          currency: 'EUR', participants: people, budget: null, expenses: [], createdAt: now,
         };
         await saveTrip(trip);
         toast('Viaggio creato');
@@ -335,21 +392,70 @@ function renderNew() {
   draw();
 }
 
-// ---------- Schermata: dettaglio viaggio ----------
+// ---------- Schede in basso del viaggio ----------
+const TABS = [
+  { key: 'oggi', label: 'Oggi', icon: '📅' },
+  { key: 'itinerario', label: 'Itinerario', icon: '🗺️', soon: 4 },
+  { key: 'esplora', label: 'Esplora', icon: '🧭', soon: 7 },
+  { key: 'prenotazioni', label: 'Prenotaz.', icon: '🎫', soon: 3 },
+  { key: 'spese', label: 'Spese', icon: '💶' },
+];
+function tabBar(id, active) {
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
+  const nav = document.createElement('nav');
+  nav.className = 'tabbar';
+  nav.innerHTML = TABS.map((t) => `
+    <button type="button" class="tab ${t.key === active ? 'on' : ''} ${t.soon ? 'soon' : ''}" data-k="${t.key}">
+      <span class="tab-icon">${t.icon}</span><span class="tab-label">${t.label}</span>
+    </button>`).join('');
+  nav.onclick = (e) => {
+    const b = e.target.closest('.tab');
+    if (!b || b.dataset.k === active) return;
+    const t = TABS.find((x) => x.key === b.dataset.k);
+    if (t.soon) { toast(`${t.label === 'Prenotaz.' ? 'Prenotazioni' : t.label}: arriva in una delle prossime tappe`); return; }
+    // Cambiare scheda non allunga la cronologia: Indietro riporta ai viaggi
+    location.replace(t.key === 'oggi' ? base : `${base}/${t.key}`);
+  };
+  return nav;
+}
+function tripHeader(trip) {
+  setHeader(trip.name, {
+    back: '#/',
+    action: `<a class="icon-btn" href="#/viaggio/${encodeURIComponent(trip.id)}/modifica" aria-label="Impostazioni viaggio">⚙️</a>`,
+  });
+}
+function budgetBar(spent, budget) {
+  if (!budget) return '';
+  const lvl = budgetLevel(spent, budget);
+  const pct = Math.round((spent / budget) * 100);
+  const left = budget - spent;
+  return `
+    <div class="bar ${lvl}"><span style="width:${Math.min(100, pct)}%"></span></div>
+    <div class="bar-meta"><span>${pct}% del budget di ${money(budget)}</span>
+      <b class="${lvl}">${left >= 0 ? `Restano ${money(left)}` : `Sforato di ${money(-left)}`}</b></div>`;
+}
+
+// ---------- Scheda: Oggi (per ora il riepilogo del viaggio) ----------
 async function renderTrip(id) {
   const trip = await getTrip(id);
   if (!trip) { location.replace('#/'); return; }
-  setHeader(trip.name, {
-    back: '#/',
-    action: `<a class="icon-btn" href="#/viaggio/${encodeURIComponent(id)}/modifica" aria-label="Impostazioni viaggio">⚙️</a>`,
-  });
+  tripHeader(trip);
   const st = tripStatus(trip);
+  const exp = expensesOf(trip);
+  const spent = totalOf(exp);
+  const today = totalOf(exp.filter((e) => e.date === todayStr()));
   $app.innerHTML = `
     <section class="card">
       ${trip.destination ? `<div class="trip-dest big">📍 ${esc(trip.destination)}</div>` : ''}
       <div class="trip-meta">📅 ${formatRange(trip.startDate, trip.endDate)} · ${st.total} ${st.total === 1 ? 'giorno' : 'giorni'}</div>
       <span class="badge ${st.kind}">${st.label}</span>
     </section>
+    <a class="card spend-summary" href="#/viaggio/${encodeURIComponent(id)}/spese">
+      <h2>💶 Spese</h2>
+      <div class="spend-row"><span>Oggi</span><b>${money(today)}</b></div>
+      <div class="spend-row"><span>Totale viaggio</span><b>${money(spent)}</b></div>
+      ${budgetBar(spent, trip.budget)}
+    </a>
     <section class="card">
       <h2>Chi viaggia</h2>
       <ul class="people-list">
@@ -359,9 +465,228 @@ async function renderTrip(id) {
     </section>
     <section class="card soon">
       <h2>In arrivo</h2>
-      <p class="muted">Spese, prenotazioni, itinerario e mappa arriveranno nelle prossime tappe.</p>
+      <p class="muted">Prenotazioni, itinerario e mappa arriveranno nelle prossime tappe.</p>
     </section>
-    <a class="btn secondary block" href="#/viaggio/${encodeURIComponent(id)}/modifica">⚙️ Modifica viaggio</a>`;
+    <a class="fab with-tabs" href="#/viaggio/${encodeURIComponent(id)}/spese/nuova" aria-label="Aggiungi spesa">+</a>`;
+  $app.appendChild(tabBar(id, 'oggi'));
+}
+
+// ---------- Scheda: Spese ----------
+async function renderExpenses(id) {
+  const trip = await getTrip(id);
+  if (!trip) { location.replace('#/'); return; }
+  tripHeader(trip);
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
+  const exp = expensesOf(trip).slice().sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')) || b.createdAt.localeCompare(a.createdAt));
+  const spent = totalOf(exp);
+  const people = new Map(trip.participants.map((p) => [p.id, p]));
+
+  const byCat = CATEGORIES.map((c) => ({ ...c, total: totalOf(exp.filter((e) => catOf(e.category).value === c.value)) }))
+    .filter((c) => c.total > 0).sort((a, b) => b.total - a.total);
+  const byPerson = trip.participants.map((p) => ({ ...p, total: totalOf(exp.filter((e) => e.payerId === p.id)) })).filter((p) => p.total > 0);
+
+  const days = [];
+  exp.forEach((e) => {
+    let d = days[days.length - 1];
+    if (!d || d.date !== e.date) { d = { date: e.date, items: [] }; days.push(d); }
+    d.items.push(e);
+  });
+
+  $app.innerHTML = `
+    <section class="card total-card">
+      <div class="muted">Totale speso</div>
+      <div class="big-total">${money(spent)}</div>
+      ${trip.budget ? budgetBar(spent, trip.budget) : '<p class="muted">Nessun budget impostato.</p>'}
+      <button class="btn secondary" id="budget-btn">${trip.budget ? '✏️ Cambia budget' : '🎯 Imposta un budget'}</button>
+    </section>
+    ${exp.length ? `
+      <section class="card">
+        <h2>Per categoria</h2>
+        ${byCat.map((c) => `
+          <div class="cat-row">
+            <span class="cat-icon">${c.icon}</span>
+            <div class="cat-main">
+              <div class="cat-line"><span>${c.label}</span><b>${money(c.total)}</b></div>
+              <div class="mini-bar"><span style="width:${Math.max(2, Math.round((c.total / spent) * 100))}%"></span></div>
+            </div>
+          </div>`).join('')}
+      </section>
+      ${trip.participants.length > 1 ? `
+        <section class="card">
+          <h2>Chi ha pagato</h2>
+          <ul class="people-list">
+            ${byPerson.map((p) => `<li><span class="dot" style="background:${p.color}"></span><b>${esc(p.name)}</b><span class="amount">${money(p.total)}</span></li>`).join('')}
+          </ul>
+        </section>` : ''}
+      <h2 class="section-title">Tutte le spese</h2>
+      ${days.map((d) => `
+        <section class="card day-card">
+          <div class="day-head"><b>${formatDay(d.date)}</b><span class="muted">${money(totalOf(d.items))}</span></div>
+          ${d.items.map((e) => {
+            const c = catOf(e.category);
+            const p = people.get(e.payerId);
+            return `
+              <a class="exp-row" href="${base}/spese/${encodeURIComponent(e.id)}">
+                <span class="cat-icon">${c.icon}</span>
+                <div class="exp-main">
+                  <div class="exp-title">${esc(e.note || c.label)}</div>
+                  <div class="exp-sub">${p ? `<span class="dot sm" style="background:${p.color}"></span>${esc(p.name)}` : 'Persona tolta dal viaggio'}${e.time ? ` · ${e.time}` : ''}</div>
+                </div>
+                <b class="amount">${money(e.amount)}</b>
+              </a>`;
+          }).join('')}
+        </section>`).join('')}
+    ` : `
+      <section class="card empty">
+        <div class="empty-icon">💶</div>
+        <h2>Ancora nessuna spesa</h2>
+        <p>Tocca il pulsante <b>+</b> per segnare la prima.</p>
+      </section>`}
+    <a class="fab with-tabs" href="${base}/spese/nuova" aria-label="Aggiungi spesa">+</a>`;
+  $app.appendChild(tabBar(id, 'spese'));
+  document.getElementById('budget-btn').onclick = () => budgetDialog(trip);
+}
+
+function budgetDialog(trip) {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = `
+    <form class="modal form" novalidate>
+      <h2>Budget del viaggio</h2>
+      <p class="muted">Quanto pensate di spendere in tutto? L'app ti avvisa all'80% e quando lo superi.</p>
+      <label>Budget in euro<input type="text" inputmode="decimal" id="b-amount" value="${amountInput(trip.budget)}" placeholder="es. 2000"></label>
+      <p class="error" id="b-err" hidden></p>
+      <div class="row">
+        ${trip.budget ? '<button type="button" class="btn secondary" data-a="clear">Togli budget</button>' : '<button type="button" class="btn secondary" data-a="no">Annulla</button>'}
+        <button type="submit" class="btn">Salva</button>
+      </div>
+    </form>`;
+  const close = () => wrap.remove();
+  wrap.addEventListener('click', async (e) => {
+    const a = e.target.dataset.a;
+    if (e.target === wrap || a === 'no') close();
+    if (a === 'clear') { trip.budget = null; await saveTrip(trip); close(); toast('Budget tolto'); render(); }
+  });
+  wrap.querySelector('form').onsubmit = async (e) => {
+    e.preventDefault();
+    const cents = parseAmount(wrap.querySelector('#b-amount').value);
+    if (!cents) { const el = wrap.querySelector('#b-err'); el.textContent = 'Scrivi un importo, per esempio 1500.'; el.hidden = false; return; }
+    trip.budget = cents;
+    await saveTrip(trip);
+    close(); toast('Budget salvato'); render();
+  };
+  document.body.appendChild(wrap);
+  wrap.querySelector('#b-amount').focus();
+}
+
+// ---------- Schermata: nuova spesa / modifica spesa ----------
+async function renderExpenseForm(id, expId) {
+  const trip = await getTrip(id);
+  if (!trip) { location.replace('#/'); return; }
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
+  const list = expensesOf(trip);
+  const existing = expId ? list.find((e) => e.id === expId) : null;
+  if (expId && !existing) { location.replace(`${base}/spese`); return; }
+  setHeader(existing ? 'Modifica spesa' : 'Nuova spesa', { back: `${base}/spese` });
+
+  const lastPayer = trip.participants.some((p) => p.id === trip.lastPayerId) ? trip.lastPayerId : trip.participants[0].id;
+  const form = {
+    category: existing ? catOf(existing.category).value : '',
+    payerId: existing ? existing.payerId : lastPayer,
+  };
+  const payers = trip.participants.slice();
+  if (existing && !payers.some((p) => p.id === existing.payerId)) form.payerId = '';
+
+  $app.innerHTML = `
+    <form class="form" id="exp-form" novalidate>
+      <section class="card">
+        <label class="amount-label">Importo
+          <div class="amount-wrap"><input type="text" inputmode="decimal" id="e-amount" value="${amountInput(existing?.amount)}" placeholder="0,00" autocomplete="off"><span>€</span></div>
+        </label>
+      </section>
+      <section class="card">
+        <h2>Categoria</h2>
+        <div class="choice-grid" id="cats">
+          ${CATEGORIES.map((c) => `<button type="button" class="choice ${c.value === form.category ? 'on' : ''}" data-v="${c.value}"><span>${c.icon}</span>${c.short || c.label}</button>`).join('')}
+        </div>
+      </section>
+      <section class="card">
+        <h2>Chi ha pagato</h2>
+        <div class="chips" id="payers">
+          ${payers.map((p) => `<button type="button" class="chip ${p.id === form.payerId ? 'on' : ''}" data-v="${p.id}" style="--c:${p.color}"><span class="dot sm" style="background:${p.color}"></span>${esc(p.name)}</button>`).join('')}
+        </div>
+      </section>
+      <details class="card" ${existing && (existing.note || existing.date !== todayStr()) ? 'open' : ''}>
+        <summary>Descrizione e data (facoltative)</summary>
+        <label>Descrizione<input type="text" id="e-note" value="${esc(existing?.note)}" placeholder="es. Pranzo al mercato" maxlength="60"></label>
+        <label>Giorno<input type="date" id="e-date" value="${existing ? existing.date : todayStr()}"></label>
+      </details>
+      <p class="error" id="err" hidden></p>
+      ${existing ? '<button type="button" class="btn danger block" id="del">🗑️ Elimina spesa</button>' : ''}
+    </form>
+    <div class="bottom-actions"><button class="btn" id="save">${existing ? 'Salva modifiche' : 'Aggiungi spesa'}</button></div>`;
+
+  const amountEl = document.getElementById('e-amount');
+  if (!existing) amountEl.focus();
+  const pick = (boxId, key) => {
+    const box = document.getElementById(boxId);
+    box.onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      form[key] = b.dataset.v;
+      box.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+    };
+  };
+  pick('cats', 'category');
+  pick('payers', 'payerId');
+
+  const save = async () => {
+    const err = (msg) => { const el = document.getElementById('err'); el.textContent = msg; el.hidden = false; el.scrollIntoView({ block: 'center' }); };
+    const amount = parseAmount(amountEl.value);
+    if (!amount) { err('Scrivi l\'importo, per esempio 12,50.'); return; }
+    if (!form.category) { err('Scegli una categoria.'); return; }
+    if (!form.payerId) { err('Scegli chi ha pagato.'); return; }
+    const date = document.getElementById('e-date').value || todayStr();
+    const note = document.getElementById('e-note').value.trim();
+    const before = totalOf(list);
+    if (existing) {
+      Object.assign(existing, { amount, category: form.category, payerId: form.payerId, date, note });
+    } else {
+      list.push({ id: uid(), amount, currency: 'EUR', category: form.category, payerId: form.payerId, date, time: nowTime(), note, createdAt: new Date().toISOString() });
+    }
+    trip.expenses = list;
+    trip.lastPayerId = form.payerId;
+    await saveTrip(trip);
+    const after = totalOf(list);
+    toast(existing ? 'Spesa modificata' : `Spesa aggiunta: ${money(amount)}`);
+    goBackTo(`${base}/spese`);
+    // Avvisi del budget: solo quando si supera la soglia, non a ogni spesa
+    if (trip.budget) {
+      if (before <= trip.budget && after > trip.budget) {
+        infoBox('Budget superato', `Avete speso ${money(after)}, cioè ${money(after - trip.budget)} oltre il budget di ${money(trip.budget)}.`);
+      } else if (before < trip.budget * 0.8 && after >= trip.budget * 0.8 && after <= trip.budget) {
+        infoBox('Attenzione al budget', `Avete già usato l'${Math.round((after / trip.budget) * 100)}% del budget. Restano ${money(trip.budget - after)}.`);
+      }
+    }
+  };
+  document.getElementById('save').onclick = save;
+  document.getElementById('exp-form').onsubmit = (e) => { e.preventDefault(); save(); };
+  const del = document.getElementById('del');
+  if (del) del.onclick = async () => {
+    const ok = await confirmBox(`Eliminare questa spesa di ${money(existing.amount)}?`, 'Elimina', true);
+    if (!ok) return;
+    trip.expenses = list.filter((e) => e !== existing);
+    await saveTrip(trip);
+    toast('Spesa eliminata');
+    goBackTo(`${base}/spese`);
+  };
+}
+
+// Torna alla schermata precedente se ci siamo arrivati dall'app, altrimenti va alla pagina indicata
+let navigatedInApp = false;
+function goBackTo(target) {
+  if (navigatedInApp) history.back();
+  else location.replace(target);
 }
 
 // ---------- Schermata: modifica viaggio ----------
@@ -406,10 +731,17 @@ async function renderEdit(id) {
     if (!s.value || !en.value) return err('Scegli la data di andata e quella di ritorno.');
     if (en.value < s.value) return err('Il ritorno non può essere prima dell\'andata.');
     if (!clean.length) return err('Serve almeno una persona con il nome.');
+    const keep = new Set(clean.map((p) => p.id));
+    const orphan = expensesOf(trip).filter((x) => !keep.has(x.payerId) && trip.participants.some((p) => p.id === x.payerId));
+    if (orphan.length) {
+      const names = [...new Set(orphan.map((x) => trip.participants.find((p) => p.id === x.payerId).name))].join(', ');
+      const ok = await confirmBox(`Hai tolto ${names}, che ha pagato ${orphan.length === 1 ? '1 spesa' : `${orphan.length} spese`}. Le spese restano nel totale, ma senza nome. Continuare?`, 'Salva');
+      if (!ok) return;
+    }
     Object.assign(trip, { name, destination: document.getElementById('f-dest').value.trim(), startDate: s.value, endDate: en.value, participants: clean });
     await saveTrip(trip);
     toast('Modifiche salvate');
-    location.replace(`#/viaggio/${encodeURIComponent(id)}`);
+    goBackTo(`#/viaggio/${encodeURIComponent(id)}`);
   };
   document.getElementById('export-one').onclick = () => exportOne(trip);
   document.getElementById('delete').onclick = async () => {
@@ -430,6 +762,9 @@ async function render() {
     if (parts[0] === 'nuovo') return renderNew();
     if (parts[0] === 'viaggio' && parts[1]) {
       if (parts[2] === 'modifica') return await renderEdit(parts[1]);
+      if (parts[2] === 'spese' && parts[3] === 'nuova') return await renderExpenseForm(parts[1]);
+      if (parts[2] === 'spese' && parts[3]) return await renderExpenseForm(parts[1], parts[3]);
+      if (parts[2] === 'spese') return await renderExpenses(parts[1]);
       return await renderTrip(parts[1]);
     }
     return await renderHome();
@@ -448,7 +783,7 @@ async function start() {
       history.pushState(null, '', `#/viaggio/${encodeURIComponent(now[0].id)}`);
     }
   }
-  window.addEventListener('hashchange', render);
+  window.addEventListener('hashchange', () => { navigatedInApp = true; render(); });
   render();
 }
 start();
