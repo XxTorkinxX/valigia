@@ -1,8 +1,9 @@
 import { getAllTrips, getTrip, saveTrip, saveTrips, deleteTrip,
   getFile, saveFile, saveFiles, deleteFile, getFilesOfTrip, deleteFilesOfTrip } from './db.js';
 import { prepareAttachment, blobToDataUrl, dataUrlToBlob } from './attachments.js';
+import * as M from './maps.js';
 
-const APP_VERSION = '0.5.1 · tappa 4';
+const APP_VERSION = '0.6 · tappa 5';
 
 // ---------- Service worker e installazione ----------
 if ('serviceWorker' in navigator) {
@@ -102,6 +103,8 @@ const dayTitle = (trip, n) => (trip.dayTitles && trip.dayTitles[n]) || '';
 const durLabel = (m) => (m >= 480 ? 'Giornata intera' : m === 240 ? 'Mezza giornata' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60}` : ''}`);
 const placeQuery = (st, trip) => st.address || [st.name, trip.destination].filter(Boolean).join(', ');
 const directionsLink = (q) => `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(q)}`;
+// Con la posizione salvata sulla mappa "Portami qui" porta al punto esatto
+const navTarget = (st, trip) => (M.hasCoords(st) ? `${st.lat},${st.lon}` : placeQuery(st, trip));
 // Mette la tappa nel suo giorno: se ha un orario, prima della prima tappa con orario più tardi; altrimenti in fondo
 function placeStop(trip, stop) {
   const list = stopsOf(trip).filter((x) => x !== stop);
@@ -279,12 +282,20 @@ function cleanImported(t) {
       duration: Number.isInteger(x.duration) && x.duration > 0 ? x.duration : null,
       done: x.done === true,
       createdAt: x.createdAt || new Date().toISOString(),
+      ...cleanCoords(x),
     })) : [];
   const dayTitles = {};
   if (t.dayTitles && typeof t.dayTitles === 'object') {
     Object.entries(t.dayTitles).forEach(([k, v]) => { if (/^\d+$/.test(k) && typeof v === 'string' && v.trim()) dayTitles[k] = v.trim().slice(0, 40); });
   }
-  return { ...t, expenses, budget, bookings, stops, dayTitles };
+  const out = { ...t, expenses, budget, bookings, stops, dayTitles };
+  if (M.hasCoords(t.geo)) out.geo = { lat: t.geo.lat, lon: t.geo.lon }; else delete out.geo;
+  return out;
+}
+// Le coordinate si tengono solo se sono numeri veri
+function cleanCoords(x) {
+  const ok = M.hasCoords(x) && Math.abs(x.lat) <= 90 && Math.abs(x.lon) <= 180;
+  return { lat: ok ? x.lat : undefined, lon: ok ? x.lon : undefined };
 }
 
 async function importFile(file) {
@@ -346,6 +357,10 @@ async function renderHome() {
       <p>Aggiungila alla schermata Home per aprirla come un'app vera.</p>
       <button class="btn" id="install-btn">Installa Valigia</button>
     </section>
+    <a class="card settings-link" href="#/impostazioni">
+      <h2>🗺️ Mappe e luoghi</h2>
+      <p class="muted">${M.hasKey() ? 'Ricerca di indirizzi e luoghi attiva ✓' : 'Per cercare indirizzi e luoghi aggiungi la chiave gratuita di Geoapify. Tocca qui.'}</p>
+    </a>
     <section class="card">
       <h2>Backup</h2>
       <p class="muted">I viaggi sono salvati solo su questo telefono. Ogni tanto esporta un backup: è un file che puoi conservare o mandare a un altro telefono.</p>
@@ -635,7 +650,7 @@ async function renderToday(id) {
           <div class="next-when">🕒 ${stopWhen(next)}</div>
           ${next.address ? `<div class="next-addr">📍 ${esc(next.address)}</div>` : ''}
           <div class="row gap-top">
-            <a class="btn" href="${directionsLink(placeQuery(next, trip))}" target="_blank" rel="noopener">🧭 Portami qui</a>
+            <a class="btn" href="${directionsLink(navTarget(next, trip))}" target="_blank" rel="noopener">🧭 Portami qui</a>
             <button class="btn secondary" data-done="${esc(next.id)}">✓ Fatta</button>
           </div>
         </section>` : stops.length ? `
@@ -751,7 +766,8 @@ async function renderItinerary(id, dayParam) {
         </div>
         <button class="icon-btn edit-title" id="title-btn" aria-label="Dai un nome al giorno">✏️</button>
       </section>
-      ${bookingEventsCard(trip, date, '🎫 Prenotazioni del giorno')}`}
+      ${bookingEventsCard(trip, date, '🎫 Prenotazioni del giorno')}
+      ${dayMapCard(stops, base, day)}`}
     <section class="card">
       ${isOut ? '' : '<h2>📍 Tappe</h2>'}
       ${stops.length ? `
@@ -786,6 +802,7 @@ async function renderItinerary(id, dayParam) {
   };
   const tb = document.getElementById('title-btn');
   if (tb) tb.onclick = () => dayTitleDialog(trip, day);
+  if (!isOut) setupDayMap(trip, stops, base, day);
   const list = document.getElementById('stops');
   if (list && !isOut) {
     enableDrag(list, async (ids) => {
@@ -913,6 +930,7 @@ async function renderStop(id, sid) {
   });
   const k = kindOf(x.kind);
   const q = placeQuery(x, trip);
+  const gq = x.address ? [x.name, x.address].join(', ') : q;
   $app.innerHTML = `
     <section class="card bk-head">
       <div class="bk-big-icon">${k.icon}</div>
@@ -922,6 +940,7 @@ async function renderStop(id, sid) {
       </div>
     </section>
     ${x.done ? '<p class="center done-note">✅ Fatta</p>' : ''}
+    ${M.hasCoords(x) ? `<a class="card map-card" href="${base}/mappa/${inTrip ? x.day : 'tutto'}" aria-label="Apri la mappa"><div class="mini-map" id="stop-map"></div></a>` : ''}
     <section class="card">
       <div class="info-row"><span class="muted">Orario</span><b>${x.time || 'Libero'}</b></div>
       ${x.duration ? `<div class="info-row"><span class="muted">Durata</span><b>${durLabel(x.duration)}</b></div>` : ''}
@@ -929,11 +948,12 @@ async function renderStop(id, sid) {
       <div class="info-row"><span class="muted">Tipo</span><b>${k.label}</b></div>
       ${x.note ? `<div class="note">${esc(x.note)}</div>` : ''}
     </section>
-    <a class="btn block gap" href="${directionsLink(q)}" target="_blank" rel="noopener">🧭 Portami qui</a>
+    <a class="btn block gap" href="${directionsLink(navTarget(x, trip))}" target="_blank" rel="noopener">🧭 Portami qui</a>
     <button class="btn secondary block gap" id="done">${x.done ? '↩️ Segna come da fare' : '✓ Segna come fatta'}</button>
     <button class="btn secondary block gap" id="move">📅 Sposta in un altro giorno</button>
-    <a class="btn secondary block gap" href="${mapsLink(q)}" target="_blank" rel="noopener">🌐 Apri su Google Maps (foto e recensioni)</a>
+    <a class="btn secondary block gap" href="${mapsLink(gq)}" target="_blank" rel="noopener">🌐 Apri su Google Maps (foto e recensioni)</a>
     <button class="btn danger block gap" id="del">🗑️ Elimina tappa</button>`;
+  if (M.hasCoords(x)) showMiniMap(document.getElementById('stop-map'), x, kindOf(x.kind).icon);
 
   document.getElementById('done').onclick = async () => {
     x.done = !x.done;
@@ -998,8 +1018,15 @@ async function renderStopForm(id, sid, dayParam) {
         </div>
       </section>
       <section class="card">
-        <label>Indirizzo o luogo (facoltativo)<input type="text" id="s-addr" value="${esc(existing?.address)}" placeholder="es. Avenida Brasília, Lisbona" maxlength="160"></label>
-        <p class="muted small">Serve per "Portami qui". Se lo lasci vuoto, Google Maps cerca il nome della tappa${trip.destination ? ` a ${esc(trip.destination)}` : ''}.</p>
+        <div class="ac-wrap">
+          <label>Indirizzo o luogo (facoltativo)<input type="text" id="s-addr" value="${esc(existing?.address)}" placeholder="es. Avenida Brasília, Lisbona" maxlength="160" autocomplete="off"></label>
+          <div class="ac-list" id="ac" hidden></div>
+        </div>
+        <div class="pos-row">
+          <span class="small" id="pos-status"></span>
+          <button type="button" class="btn secondary small-btn" id="pick-map">📍 Scegli sulla mappa</button>
+        </div>
+        <p class="muted small">Serve per "Portami qui" e per vedere la tappa sulla mappa. ${M.hasKey() ? 'Mentre scrivi compaiono dei suggerimenti: scegline uno.' : `Se lo lasci vuoto, Google Maps cerca il nome della tappa${trip.destination ? ` a ${esc(trip.destination)}` : ''}.`}</p>
         <label>Note<textarea id="s-note" rows="3" maxlength="500" placeholder="es. chiuso il lunedì, prenotare il pranzo">${esc(existing?.note)}</textarea></label>
       </section>
       <p class="error" id="err" hidden></p>
@@ -1008,6 +1035,74 @@ async function renderStopForm(id, sid, dayParam) {
     <div class="bottom-actions"><button class="btn" id="save">${existing ? 'Salva modifiche' : 'Aggiungi tappa'}</button></div>`;
 
   if (!existing) document.getElementById('s-name').focus();
+
+  // Posizione sulla mappa: dai suggerimenti mentre si scrive, o scegliendo il punto sulla mappa
+  let coords = M.hasCoords(existing) ? { lat: existing.lat, lon: existing.lon } : null;
+  let coordsFor = existing?.address || '';
+  const addr = document.getElementById('s-addr');
+  const ac = document.getElementById('ac');
+  const posStatus = document.getElementById('pos-status');
+  const updatePos = () => {
+    posStatus.textContent = coords ? '✓ Posizione sulla mappa' : 'Nessuna posizione sulla mappa';
+    posStatus.className = `small ${coords ? 'ok-msg' : 'muted'}`;
+  };
+  updatePos();
+  let near = trip.geo || placedOf(stopsOf(trip))[0] || null;
+  if (M.hasKey() && !near) tripCenter(trip).then((c) => { near = c; });
+  let timer = null, seq = 0, picks = [];
+  const hideAc = () => { ac.hidden = true; ac.innerHTML = ''; };
+  addr.oninput = () => {
+    if (addr.value.trim() !== coordsFor) { coords = null; updatePos(); }
+    clearTimeout(timer);
+    const t = addr.value.trim();
+    if (!M.hasKey() || t.length < 3) { seq++; hideAc(); return; }
+    timer = setTimeout(async () => {
+      const my = ++seq;
+      try {
+        picks = await M.autocomplete(t, near);
+        if (my !== seq) return;
+        ac.innerHTML = picks.length ? picks.map((p, i) => `
+          <button type="button" class="ac-item" data-i="${i}"><b>${esc(p.line1)}</b><span class="muted small">${esc(p.line2)}</span></button>`).join('')
+          + '<div class="powered">Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a></div>'
+          : '<div class="ac-empty muted small">Nessun suggerimento: prova a scrivere anche la città.</div>';
+        ac.hidden = false;
+      } catch (e) {
+        if (my !== seq) return;
+        ac.innerHTML = `<div class="ac-empty error small">${esc(e.message)}</div>`;
+        ac.hidden = false;
+      }
+    }, 350);
+  };
+  // pointerdown + preventDefault: il campo non perde il fuoco prima della scelta
+  ac.addEventListener('pointerdown', (e) => { if (e.target.closest('.ac-item')) e.preventDefault(); });
+  ac.addEventListener('click', (e) => {
+    const b = e.target.closest('.ac-item');
+    if (!b) return;
+    const p = picks[+b.dataset.i];
+    addr.value = p.address.slice(0, 160);
+    coords = { lat: p.lat, lon: p.lon };
+    coordsFor = addr.value.trim();
+    const nameInput = document.getElementById('s-name');
+    if (!nameInput.value.trim() && p.name) nameInput.value = p.name.slice(0, 80);
+    seq++;
+    hideAc();
+    updatePos();
+  });
+  addr.addEventListener('blur', () => setTimeout(hideAc, 200));
+  document.getElementById('pick-map').onclick = async () => {
+    hideAc();
+    const start = coords ? { ...coords, exact: true } : (near || await tripCenter(trip) || M.DEFAULT_CENTER);
+    const pt = await pickOnMap(start);
+    if (!pt) return;
+    coords = pt;
+    if (!addr.value.trim() && M.hasKey()) {
+      try { const r = await M.reverse(pt.lat, pt.lon); if (r && r.address) addr.value = r.address.slice(0, 160); } catch { /* resta senza indirizzo */ }
+    }
+    coordsFor = addr.value.trim();
+    updatePos();
+    toast('Posizione scelta');
+  };
+
   const kinds = document.getElementById('kinds');
   kinds.onclick = (e) => {
     const b = e.target.closest('button');
@@ -1022,9 +1117,19 @@ async function renderStopForm(id, sid, dayParam) {
     const newDay = parseInt(document.getElementById('s-day').value, 10);
     const time = document.getElementById('s-time').value;
     const dur = parseInt(document.getElementById('s-dur').value, 10);
+    clearTimeout(timer); seq++; hideAc();
+    const address = addr.value.trim();
+    if (!coords && address && M.hasKey()) {
+      // Indirizzo scritto a mano senza scegliere un suggerimento: provo a trovarlo io
+      const sb = document.getElementById('save');
+      sb.disabled = true; sb.textContent = 'Cerco l\'indirizzo…';
+      try { const r = await M.geocode(address, near); if (r) coords = { lat: r.lat, lon: r.lon }; } catch { /* si salva lo stesso, senza posizione */ }
+      sb.disabled = false; sb.textContent = existing ? 'Salva modifiche' : 'Aggiungi tappa';
+    }
     const rec = {
       name, day: newDay, time: isTime(time) ? time : '', duration: dur > 0 ? dur : null, kind,
-      address: document.getElementById('s-addr').value.trim(), note: document.getElementById('s-note').value.trim(),
+      address, note: document.getElementById('s-note').value.trim(),
+      lat: coords ? coords.lat : undefined, lon: coords ? coords.lon : undefined,
     };
     if (existing) {
       const moved = existing.day !== newDay;
@@ -1837,7 +1942,9 @@ async function renderEdit(id) {
       const ok = await confirmBox(`Con le nuove date il viaggio dura ${newDays} ${newDays === 1 ? 'giorno' : 'giorni'}: ${lost === 1 ? '1 tappa resta' : `${lost} tappe restano`} fuori dal viaggio. Le troverai nell'Itinerario sotto "Fuori date", da spostare in un altro giorno. Continuare?`, 'Salva');
       if (!ok) return;
     }
-    Object.assign(trip, { name, destination: document.getElementById('f-dest').value.trim(), startDate: s.value, endDate: en.value, participants: clean });
+    const destination = document.getElementById('f-dest').value.trim();
+    if (destination !== (trip.destination || '')) delete trip.geo; // la mappa ricalcola dove centrarsi
+    Object.assign(trip, { name, destination, startDate: s.value, endDate: en.value, participants: clean });
     await saveTrip(trip);
     toast('Modifiche salvate');
     goBackTo(`#/viaggio/${encodeURIComponent(id)}`);
@@ -1852,21 +1959,379 @@ async function renderEdit(id) {
   };
 }
 
+// ---------- Mappe (tappa 5) ----------
+// Tipi di risultato troppo generici: se cerchiamo "Pranzo, Lisbona" e Geoapify trova solo "Lisbona", non vale
+const COARSE = new Set(['country', 'state', 'county', 'city', 'postcode']);
+const placedOf = (list) => list.filter(M.hasCoords);
+const dayColor = (n) => COLORS[(n - 1 + COLORS.length) % COLORS.length];
+
+// Cerca la posizione di una tappa dal suo indirizzo (o dal nome + la destinazione del viaggio)
+async function findStopCoords(x, trip, near) {
+  const q = x.address || [x.name, trip.destination].filter(Boolean).join(', ');
+  if (!q) return false;
+  const r = await M.geocode(q, near);
+  if (!r || (!x.address && COARSE.has(r.type))) return false;
+  x.lat = r.lat; x.lon = r.lon;
+  return true;
+}
+
+// Dove centrare la mappa: la destinazione del viaggio (cercata una volta sola e poi ricordata)
+async function tripCenter(trip) {
+  if (M.hasCoords(trip.geo)) return trip.geo;
+  if (trip.destination && M.hasKey()) {
+    try {
+      const r = await M.geocode(trip.destination);
+      if (r) {
+        const fresh = await getTrip(trip.id);
+        if (fresh) { fresh.geo = { lat: r.lat, lon: r.lon }; await saveTrip(fresh); }
+        trip.geo = { lat: r.lat, lon: r.lon };
+        return trip.geo;
+      }
+    } catch { /* offline o senza crediti: va bene lo stesso */ }
+  }
+  const any = stopsOf(trip).find(M.hasCoords);
+  return any ? { lat: any.lat, lon: any.lon } : null;
+}
+
+async function safeMap(el, opts) {
+  try {
+    return await M.createMap(el, opts);
+  } catch (e) {
+    console.error(e);
+    if (el.isConnected) el.innerHTML = '<p class="map-msg">Mappa non disponibile in questo momento (sei offline?).</p>';
+    return null;
+  }
+}
+
+async function showMiniMap(el, x, label) {
+  const map = await safeMap(el, { center: x, zoom: 15, interactive: false });
+  if (map) M.addPin(map, x, label);
+}
+
+function dayMapCard(stops, base, day) {
+  const placed = placedOf(stops);
+  const missing = stops.length - placed.length;
+  const findBtn = missing && M.hasKey() ? `<button type="button" class="btn secondary block gap-top" id="find-pos">📍 Trova sulla mappa ${missing === 1 ? 'la tappa senza posizione' : `le ${missing} tappe senza posizione`}</button>` : '';
+  const keyHint = missing && !M.hasKey() ? '<p class="muted small gap-top">Per mettere le tappe sulla mappa in automatico aggiungi la chiave gratuita di Geoapify in <a class="link" href="#/impostazioni">Impostazioni</a>. Oppure apri una tappa, ✏️ e "Scegli sulla mappa".</p>' : '';
+  if (placed.length) {
+    return `
+      <section class="card map-card">
+        <div class="mini-map tall" id="day-map" role="link" aria-label="Apri la mappa grande"></div>
+        <a class="btn secondary block gap-top" href="${base}/mappa/${day}">🗺️ Mappa grande e luoghi vicini</a>
+        ${missing ? `<p class="muted small gap-top">${missing === 1 ? '1 tappa non ha' : `${missing} tappe non hanno`} ancora una posizione e non ${missing === 1 ? 'compare' : 'compaiono'} sulla mappa.</p>` : ''}
+        ${findBtn}${keyHint}
+      </section>`;
+  }
+  return `
+    <section class="card">
+      <h2>🗺️ Mappa</h2>
+      ${stops.length ? '<p class="muted">Le tappe di questo giorno non hanno ancora una posizione sulla mappa.</p>' : '<p class="muted">Guarda la zona e cerca ristoranti, musei o parchi qui intorno.</p>'}
+      ${findBtn}${keyHint}
+      <a class="btn secondary block gap-top" href="${base}/mappa/${day}">Apri la mappa</a>
+    </section>`;
+}
+
+async function setupDayMap(trip, stops, base, day) {
+  const fb = document.getElementById('find-pos');
+  if (fb) fb.onclick = async () => {
+    fb.disabled = true;
+    fb.textContent = 'Cerco…';
+    const near = await tripCenter(trip);
+    let found = 0, failed = 0;
+    try {
+      for (const x of stops.filter((s) => !M.hasCoords(s))) {
+        if (await findStopCoords(x, trip, near)) found++; else failed++;
+      }
+    } catch (e) {
+      toast(e.message);
+    }
+    if (found) await saveTrip(trip);
+    if (failed) await infoBox(found ? `Trovate ${found} su ${found + failed}` : 'Nessuna posizione trovata',
+      `${failed === 1 ? 'Una tappa' : `${failed} tappe`} non ${failed === 1 ? 'ha' : 'hanno'} un indirizzo abbastanza preciso. Apri la tappa, tocca ✏️ e scrivi l'indirizzo scegliendo un suggerimento, oppure usa "Scegli sulla mappa".`);
+    else if (found) toast(found === 1 ? 'Posizione trovata' : `Trovate ${found} posizioni`);
+    render();
+  };
+  const el = document.getElementById('day-map');
+  if (!el) return;
+  el.onclick = () => { location.hash = `${base}/mappa/${day}`; };
+  const placed = placedOf(stops);
+  const map = await safeMap(el, { center: placed[0], zoom: 14, interactive: false });
+  if (!map) return;
+  stops.forEach((x, i) => { if (M.hasCoords(x)) M.addPin(map, x, x.done ? '✓' : i + 1, { done: x.done, color: dayColor(day) }); });
+  M.drawLines(map, [{ points: placed, color: dayColor(day) }]);
+  M.fitTo(map, placed, { padding: 40 });
+}
+
+// ---------- Schermata: mappa grande con i luoghi vicini ----------
+async function renderMap(id, which) {
+  const trip = await getTrip(id);
+  if (!trip) { location.replace('#/'); return; }
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
+  const total = tripDays(trip);
+  const st = tripStatus(trip);
+  let day = which === 'tutto' ? 'tutto' : parseInt(which, 10);
+  if (day !== 'tutto' && !(day >= 1 && day <= total)) day = st.kind === 'now' ? st.day : 1;
+  setHeader(day === 'tutto' ? 'Mappa del viaggio' : `Mappa · giorno ${day}`, { back: `${base}/itinerario${day === 'tutto' ? '' : `/${day}`}` });
+  document.body.classList.add('map-screen');
+
+  const chips = [`<button type="button" class="day-chip ${day === 'tutto' ? 'on' : ''}" data-d="tutto"><b>Tutto</b><span>il viaggio</span></button>`];
+  for (let n = 1; n <= total; n++) {
+    chips.push(`<button type="button" class="day-chip ${n === day ? 'on' : ''}" data-d="${n}"><b style="color:${dayColor(n)}">G${n}</b><span>${parseDate(dayDate(trip, n)).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })}</span></button>`);
+  }
+  $app.innerHTML = `
+    <div class="map-full">
+      <div class="day-strip map-chips" id="mchips">${chips.join('')}</div>
+      <div class="big-map" id="big-map"></div>
+      <div class="map-panel" id="panel" hidden></div>
+      <div class="map-bottom" id="mbottom"><button class="btn" id="near-btn">🔎 Cerca luoghi qui intorno</button></div>
+    </div>`;
+  const strip = document.getElementById('mchips');
+  strip.querySelector('.on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  strip.onclick = (e) => {
+    const c = e.target.closest('.day-chip');
+    if (c && !c.classList.contains('on')) location.replace(`${base}/mappa/${c.dataset.d}`);
+  };
+  const panel = document.getElementById('panel');
+  const showPanel = (html) => { panel.innerHTML = `<button class="panel-close" aria-label="Chiudi">✕</button>${html}`; panel.hidden = false; };
+  panel.addEventListener('click', (e) => { if (e.target.closest('.panel-close')) panel.hidden = true; });
+
+  const shownStops = () => (day === 'tutto' ? stopsOf(trip).filter((x) => x.day >= 1 && x.day <= total) : stopsOfDay(trip, day));
+  const first = placedOf(shownStops());
+  const center = first[0] || await tripCenter(trip) || M.DEFAULT_CENTER;
+  const el = document.getElementById('big-map');
+  if (!el) return;
+  const map = await safeMap(el, { center, zoom: first.length ? 14 : 13 });
+  if (!map) return;
+
+  let stopMarkers = [];
+  const drawStops = (fit) => {
+    stopMarkers.forEach((m) => m.remove());
+    stopMarkers = [];
+    const list = shownStops();
+    const days = day === 'tutto' ? [...new Set(list.map((x) => x.day))].sort((a, b) => a - b) : [day];
+    const lines = [];
+    days.forEach((n) => {
+      const ofDay = list.filter((x) => x.day === n);
+      ofDay.forEach((x, i) => {
+        if (!M.hasCoords(x)) return;
+        stopMarkers.push(M.addPin(map, x, x.done ? '✓' : i + 1, {
+          done: x.done, color: dayColor(n),
+          onClick: () => showPanel(`
+            <div class="panel-title">${kindOf(x.kind).icon} ${esc(x.name)}</div>
+            <div class="muted small">Giorno ${n} · ${stopWhen(x)}</div>
+            ${x.address ? `<div class="muted small">${esc(x.address)}</div>` : ''}
+            <div class="row gap-top">
+              <a class="btn secondary" href="${base}/tappe/${encodeURIComponent(x.id)}">Apri la tappa</a>
+              <a class="btn" href="${directionsLink(navTarget(x, trip))}" target="_blank" rel="noopener">🧭 Portami qui</a>
+            </div>`),
+        }));
+      });
+      lines.push({ points: placedOf(ofDay), color: dayColor(n) });
+    });
+    M.drawLines(map, lines);
+    if (fit) M.fitTo(map, placedOf(list), { padding: 60 });
+    return list;
+  };
+  const list = drawStops(true);
+  if (!placedOf(list).length) {
+    showPanel(`<p class="muted small">${list.length ? 'Le tappe di questo giorno non hanno ancora una posizione.' : 'Nessuna tappa da mostrare qui.'} Puoi cercare luoghi qui intorno e aggiungerli all'itinerario.</p>`);
+  }
+
+  // Luoghi vicini (Geoapify)
+  let placeMarkers = [];
+  let results = [];
+  let current = null;
+  const clearPlaces = () => { placeMarkers.forEach((m) => m.remove()); placeMarkers = []; };
+  const placeCard = (p, type) => {
+    showPanel(`
+      <div class="panel-title">${type.icon} ${esc(p.name)}</div>
+      ${p.address ? `<div class="muted small">${esc(p.address)}</div>` : ''}
+      ${p.distance != null ? `<div class="muted small">a ${M.distLabel(p.distance)} dal centro della mappa</div>` : ''}
+      <div class="row gap-top">
+        <button class="btn" id="add-place">📍 Aggiungi all'itinerario</button>
+        <a class="btn secondary" href="${mapsLink([p.name, p.address].filter(Boolean).join(', '))}" target="_blank" rel="noopener">🌐 Google Maps</a>
+      </div>
+      <button class="link-more as-btn" id="back-list">← Torna all'elenco</button>
+      <div class="powered">Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a></div>`);
+    document.getElementById('back-list').onclick = () => showResults(type);
+    document.getElementById('add-place').onclick = async () => {
+      const n = await pickDayDialog(trip, day === 'tutto' ? (st.kind === 'now' ? st.day : null) : day, 'In quale giorno?');
+      if (!n) return;
+      const fresh = await getTrip(id) || trip;
+      const stop = {
+        id: uid(), name: p.name.slice(0, 80), day: n, time: '', duration: null, kind: type.kind,
+        address: (p.address || '').slice(0, 160), note: '', done: false, createdAt: new Date().toISOString(), lat: p.lat, lon: p.lon,
+      };
+      placeStop(fresh, stop);
+      await saveTrip(fresh);
+      trip.stops = fresh.stops;
+      toast(`Aggiunta al giorno ${n}: ${stop.name}`);
+      drawStops(false);
+      showResults(type);
+    };
+  };
+  const showResults = (type) => {
+    current = type;
+    showPanel(`
+      <div class="panel-title">${type.icon} ${type.label}: ${results.length ? `${results.length} qui intorno` : 'nessun risultato'}</div>
+      ${results.length ? `<div class="place-list">${results.map((p, i) => `
+        <button class="place-item" data-i="${i}"><b>${esc(p.name)}</b><span class="muted small">${esc(p.line2 || p.address)}${p.distance != null ? ` · ${M.distLabel(p.distance)}` : ''}</span></button>`).join('')}</div>`
+        : '<p class="muted small">Sposta la mappa o allontana lo zoom e riprova.</p>'}
+      <div class="powered">Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a></div>`);
+    panel.querySelectorAll('.place-item').forEach((b) => {
+      b.onclick = () => { const p = results[+b.dataset.i]; map.easeTo({ center: [p.lon, p.lat] }); placeCard(p, type); };
+    });
+  };
+  const search = async (type) => {
+    const c = map.getCenter();
+    const z = map.getZoom();
+    const radius = z >= 15 ? 800 : z >= 13 ? 1500 : 4000;
+    showPanel(`<p class="muted">Cerco ${type.label.toLowerCase()}…</p>`);
+    try {
+      results = await M.nearby(type.value, { lat: c.lat, lon: c.lng }, radius);
+    } catch (e) {
+      showPanel(`<p class="error">${esc(e.message)}</p>${e.kind === 'nokey' || e.kind === 'badkey' ? '<a class="btn secondary block" href="#/impostazioni">Vai alle Impostazioni</a>' : ''}`);
+      return;
+    }
+    if (!document.body.contains(el)) return;
+    clearPlaces();
+    results.forEach((p) => placeMarkers.push(M.addPin(map, p, type.icon, { small: true, color: '#f97316', onClick: () => placeCard(p, type) })));
+    if (results.length) M.fitTo(map, [...results, { lat: c.lat, lon: c.lng }], { padding: 60, maxZoom: 16 });
+    showResults(type);
+  };
+  document.getElementById('near-btn').onclick = () => {
+    if (!M.hasKey()) {
+      showPanel('<p>Per cercare luoghi vicini serve la chiave gratuita di Geoapify (una volta sola).</p><a class="btn block" href="#/impostazioni">Aggiungi la chiave</a>');
+      return;
+    }
+    const wrap = document.createElement('div');
+    wrap.className = 'sheet-wrap';
+    wrap.innerHTML = `
+      <div class="near-sheet" role="menu">
+        <p class="sheet-hint muted small">Cerco intorno al centro della mappa: spostala prima dove ti serve.</p>
+        <div class="choice-grid">${M.PLACE_TYPES.map((t, i) => `<button type="button" class="choice" data-i="${i}"><span>${t.icon}</span>${t.label}</button>`).join('')}</div>
+        ${current ? '<button type="button" class="btn secondary block gap-top" data-clear="1">Togli i risultati dalla mappa</button>' : ''}
+      </div>`;
+    wrap.onclick = (e) => {
+      const b = e.target.closest('.choice');
+      if (b) { wrap.remove(); search(M.PLACE_TYPES[+b.dataset.i]); return; }
+      if (e.target.dataset.clear) { wrap.remove(); clearPlaces(); results = []; current = null; panel.hidden = true; return; }
+      if (e.target === wrap) wrap.remove();
+    };
+    document.body.appendChild(wrap);
+  };
+}
+
+// Finestra a tutto schermo per scegliere un punto: si sposta la mappa sotto il segnaposto
+function pickOnMap(start) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'picker';
+    wrap.innerHTML = `
+      <div class="picker-map" id="pk-map"></div>
+      <div class="picker-cross" aria-hidden="true">📍</div>
+      <div class="picker-bar">
+        <p class="muted small">Sposta la mappa col dito finché il segnaposto è sul punto giusto.</p>
+        <div class="row">
+          <button type="button" class="btn secondary" data-a="no">Annulla</button>
+          <button type="button" class="btn" data-a="ok">Usa questo punto</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    let map = null;
+    const done = (v) => { if (map) map.remove(); wrap.remove(); window.removeEventListener('hashchange', cancel); resolve(v); };
+    const cancel = () => done(null);
+    window.addEventListener('hashchange', cancel);
+    wrap.addEventListener('click', (e) => {
+      const a = e.target.dataset.a;
+      if (a === 'no') done(null);
+      if (a === 'ok') { if (!map) { done(null); return; } const c = map.getCenter(); done({ lat: c.lat, lon: c.lng }); }
+    });
+    safeMap(wrap.querySelector('#pk-map'), { center: start, zoom: M.hasCoords(start) && start.exact ? 17 : 14 }).then((m) => { map = m; });
+  });
+}
+
+// ---------- Schermata: impostazioni (chiave Geoapify) ----------
+function renderSettings() {
+  setHeader('Impostazioni', { back: '#/' });
+  const key = M.getKey();
+  $app.innerHTML = `
+    <section class="card form">
+      <h2>🗺️ Chiave per mappe e luoghi</h2>
+      <p class="muted">Serve per cercare indirizzi e luoghi vicini. È gratuita (fino a 3.000 ricerche al giorno) e resta salvata solo su questo telefono. La mappa si vede anche senza.</p>
+      <label>Chiave Geoapify (API key)<input type="text" id="k" value="${esc(key)}" placeholder="Incolla qui la chiave" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <div class="row">
+        <button type="button" class="btn secondary" id="paste">📋 Incolla</button>
+        <button type="button" class="btn" id="save">Salva e prova</button>
+      </div>
+      <p id="msg" class="gap-top" hidden></p>
+      ${key ? '<button type="button" class="btn danger block gap-top" id="remove">Togli la chiave</button>' : ''}
+    </section>
+    <section class="card">
+      <h2>Come si ottiene la chiave</h2>
+      <ol class="how-list">
+        <li>Apri <a class="link" href="https://myprojects.geoapify.com" target="_blank" rel="noopener">myprojects.geoapify.com</a> e registrati: è gratis e non chiede la carta.</li>
+        <li>Crea un progetto e chiamalo "Valigia".</li>
+        <li>Copia la "API key" del progetto, torna qui, tocca "Incolla" e poi "Salva e prova".</li>
+      </ol>
+    </section>
+    <section class="card">
+      <h2>Crediti</h2>
+      <p class="muted small">Mappe © <a class="link" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>, stile <a class="link" href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>, libreria MapLibre. Ricerca luoghi Powered by <a class="link" href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a>.</p>
+    </section>
+    <p class="version">Versione ${APP_VERSION}</p>`;
+  const input = document.getElementById('k');
+  const msg = (text, cls = '') => { const m = document.getElementById('msg'); m.textContent = text; m.className = `gap-top ${cls}`; m.hidden = false; };
+  document.getElementById('paste').onclick = async () => {
+    try {
+      const t = await navigator.clipboard.readText();
+      if (t) input.value = t.trim(); else msg('Non c\'è niente da incollare: copia prima la chiave da Geoapify.');
+    } catch {
+      msg('Tieni premuto dentro il campo e scegli "Incolla".');
+      input.focus();
+    }
+  };
+  document.getElementById('save').onclick = async () => {
+    const v = input.value.replace(/\s+/g, '');
+    if (!v) { msg('Incolla prima la chiave.', 'error'); return; }
+    msg('Provo la chiave…', 'muted');
+    try {
+      await M.testKey(v);
+      M.setKey(v);
+      msg('✓ La chiave funziona ed è salvata. Ora puoi cercare indirizzi e luoghi.', 'ok-msg');
+    } catch (e) {
+      if (e.kind === 'offline') { M.setKey(v); msg('Salvata, ma non ho potuto provarla perché sei offline.', 'muted'); return; }
+      msg(e.kind === 'badkey' ? '✗ Questa chiave non funziona: controlla di averla copiata tutta, senza spazi.' : `✗ ${e.message}`, 'error');
+    }
+  };
+  const rm = document.getElementById('remove');
+  if (rm) rm.onclick = async () => {
+    if (!await confirmBox('Togliere la chiave? Le posizioni già salvate restano, ma non potrai cercare nuovi indirizzi e luoghi.', 'Togli', true)) return;
+    M.setKey('');
+    toast('Chiave tolta');
+    render();
+  };
+}
+
 // ---------- Navigazione (il tasto Indietro di Android funziona) ----------
 async function render() {
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
   leaveViewer();
   releaseUrls();
+  M.closeMaps();
+  document.body.classList.remove('map-screen');
   window.scrollTo(0, 0);
   try {
     if (parts[0] === 'nuovo') return renderNew();
+    if (parts[0] === 'impostazioni') return renderSettings();
     if (parts[0] === 'viaggio' && parts[1]) {
       if (parts[2] === 'modifica') return await renderEdit(parts[1]);
       if (parts[2] === 'spese' && parts[3] === 'nuova') return await renderExpenseForm(parts[1]);
       if (parts[2] === 'spese' && parts[3]) return await renderExpenseForm(parts[1], parts[3]);
       if (parts[2] === 'spese') return await renderExpenses(parts[1]);
       if (parts[2] === 'itinerario') return await renderItinerary(parts[1], parts[3]);
+      if (parts[2] === 'mappa') return await renderMap(parts[1], parts[3]);
       if (parts[2] === 'tappe' && parts[3] === 'nuova') return await renderStopForm(parts[1], null, parts[4]);
       if (parts[2] === 'tappe' && parts[3] && parts[4] === 'modifica') return await renderStopForm(parts[1], parts[3]);
       if (parts[2] === 'tappe' && parts[3]) return await renderStop(parts[1], parts[3]);
