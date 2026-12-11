@@ -3,8 +3,9 @@ import { getAllTrips, getTrip, saveTrip, saveTrips, deleteTrip,
 import { prepareAttachment, blobToDataUrl, dataUrlToBlob } from './attachments.js';
 import * as M from './maps.js';
 import * as W from './weather.js';
+import * as X from './explore.js';
 
-const APP_VERSION = '0.7.1 · idee extra';
+const APP_VERSION = '0.8 · questionario ed Esplora';
 
 // ---------- Service worker e installazione ----------
 if ('serviceWorker' in navigator) {
@@ -129,7 +130,6 @@ const timeLabel = (sec) => { const m = Math.max(1, Math.round(sec / 60)); return
 const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
 const fromMin = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 const pairsOf = (stops) => stops.slice(1).map((b, i) => [stops[i], b]);
-const WALK_LONG = 30 * 60; // oltre mezz'ora a piedi suggeriamo un mezzo
 
 // La riga tra due tappe: "🚶 12 min · 900 m" (+ eventuali avvisi) e il link al percorso
 function legHtml(trip, a, b, state = '') {
@@ -143,7 +143,8 @@ function legHtml(trip, a, b, state = '') {
   }
   if (l.none) return `<span class="leg-main muted">${mode.icon} Nessuna strada trovata ${mode.value === 'walk' ? 'a piedi' : mode.value === 'drive' ? 'in auto' : 'con i mezzi'}</span>${route}`;
   const notes = [];
-  if (mode.value === 'walk' && l.time > WALK_LONG) notes.push('Lungo a piedi: forse conviene un mezzo');
+  // Oltre quanto avete detto nel questionario (di base mezz'ora) suggeriamo un mezzo
+  if (mode.value === 'walk' && l.time > X.walkLimitMin(trip) * 60) notes.push('Lungo a piedi: forse conviene un mezzo');
   if (a.time && a.duration && a.duration < 480 && b.time) {
     const arrive = toMin(a.time) + a.duration + Math.round(l.time / 60);
     if (arrive > toMin(b.time) + 5) notes.push(`Arrivereste verso le ${fromMin(arrive)}, dopo le ${b.time}`);
@@ -395,6 +396,15 @@ function cleanImported(t) {
     });
   }
   const out = { ...t, expenses, budget, bookings, stops, dayTitles, legs };
+  // Questionario e "Da vedere" (tappa 7)
+  const prefs = X.cleanPrefs(t.prefs);
+  if (prefs) out.prefs = prefs; else delete out.prefs;
+  out.wishlist = Array.isArray(t.wishlist) ? t.wishlist.filter((w) => w && typeof w.name === 'string' && M.hasCoords(w)).map((w) => ({
+    id: typeof w.id === 'string' ? w.id : uid(), placeId: typeof w.placeId === 'string' ? w.placeId : '', name: w.name.slice(0, 80),
+    address: typeof w.address === 'string' ? w.address.slice(0, 160) : '', lat: w.lat, lon: w.lon,
+    kind: STOP_KINDS.some((k) => k.value === w.kind) ? w.kind : 'visita', icon: typeof w.icon === 'string' ? w.icon.slice(0, 4) : '📍',
+    why: typeof w.why === 'string' ? w.why.slice(0, 60) : '', addedAt: typeof w.addedAt === 'string' ? w.addedAt : '',
+  })) : [];
   if (!TRAVEL_MODES.some((m) => m.value === t.travelMode)) delete out.travelMode;
   if (M.hasCoords(t.geo)) {
     out.geo = { lat: t.geo.lat, lon: t.geo.lon };
@@ -611,8 +621,8 @@ function renderNew() {
           currency: 'EUR', participants: people, budget: null, expenses: [], bookings: [], stops: [], dayTitles: {}, createdAt: now,
         };
         await saveTrip(trip);
-        toast('Viaggio creato');
-        location.replace(`#/viaggio/${encodeURIComponent(trip.id)}`);
+        // Subito dopo: il questionario (si può rimandare con "Più tardi")
+        location.replace(`#/viaggio/${encodeURIComponent(trip.id)}/questionario/inizio`);
         return;
       }
       step++; draw();
@@ -625,7 +635,7 @@ function renderNew() {
 const TABS = [
   { key: 'oggi', label: 'Oggi', icon: '📅' },
   { key: 'itinerario', label: 'Itinerario', icon: '🗺️' },
-  { key: 'esplora', label: 'Esplora', icon: '🧭', soon: 7 },
+  { key: 'esplora', label: 'Esplora', icon: '🧭' },
   { key: 'prenotazioni', label: 'Prenotaz.', icon: '🎫' },
   { key: 'spese', label: 'Spese', icon: '💶' },
 ];
@@ -971,7 +981,10 @@ async function renderItinerary(id, dayParam) {
         </div>
         ${!isOut && stops.length > 1 ? '<p class="muted small center">Per cambiare l\'ordine tieni il dito su ⠿ e trascina su o giù.</p>' : ''}
       ` : '<p class="muted">Nessuna tappa in questo giorno.</p>'}
+      ${!isOut && X.paceOf(trip) && stops.length > X.paceOf(trip).max ? `<p class="leg-warn pace-warn">⚠️ ${stops.length} tappe in un giorno: con un ritmo ${X.paceOf(trip).label.toLowerCase()} ne bastano ${X.paceOf(trip).sub.replace(' al giorno', '')}. Forse conviene spostarne qualcuna.</p>` : ''}
       ${isOut ? '' : `<a class="btn secondary block gap-top" href="${base}/tappe/nuova/${day}">+ Aggiungi tappa</a>`}
+      ${!isOut && wishOf(trip).length ? `<button type="button" class="btn secondary block gap-top" id="from-wish">⭐ Aggiungi da "Da vedere" (${wishOf(trip).length})</button>` : ''}
+      ${!isOut ? `<a class="link-more center-link" href="${base}/esplora">🧭 Cerca idee in Esplora</a>` : ''}
     </section>`;
   $app.appendChild(fabMenu(id, isOut ? null : day));
   $app.appendChild(tabBar(id, 'itinerario'));
@@ -986,6 +999,8 @@ async function renderItinerary(id, dayParam) {
   };
   const tb = document.getElementById('title-btn');
   if (tb) tb.onclick = () => dayTitleDialog(trip, day);
+  const fw = document.getElementById('from-wish');
+  if (fw) fw.onclick = () => wishPickDialog(trip, day);
   if (!isOut) setupDayMap(trip, stops, base, day);
   const mp = document.getElementById('mode-pick');
   if (mp) mp.onclick = async (e) => {
@@ -1220,7 +1235,7 @@ async function renderStopForm(id, sid, dayParam) {
         <label>Cosa fate<input type="text" id="s-name" value="${esc(existing?.name)}" placeholder="es. Torre di Belém" maxlength="80"></label>
         <label>Giorno<select id="s-day">${dayOptions.join('')}</select></label>
         <div class="two">
-          <label>Orario (facoltativo)<input type="time" id="s-time" value="${existing?.time || ''}"></label>
+          <label>Orario (facoltativo)<input type="time" id="s-time" value="${existing?.time || (!existing && !stopsOfDay(trip, day).length && X.startOf(trip) ? X.startOf(trip).time : '')}"></label>
           <label>Durata<select id="s-dur">
             <option value="">—</option>
             ${DURATIONS.map((m) => `<option value="${m}" ${existing?.duration === m ? 'selected' : ''}>${durLabel(m)}</option>`).join('')}
@@ -2121,6 +2136,12 @@ async function renderEdit(id) {
       <button class="btn" type="submit">Salva modifiche</button>
     </form>
     <section class="card">
+      <h2>✨ Preferenze (questionario)</h2>
+      ${X.summary(trip).length ? `<div class="pref-sum">${X.summary(trip).map(([k, v]) => `<div class="info-row"><span class="muted">${k}</span><b>${esc(v)}</b></div>`).join('')}</div>`
+        : '<p class="muted">Non avete ancora risposto. Bastano 2-3 minuti e i suggerimenti di Esplora seguono i vostri gusti.</p>'}
+      <a class="btn secondary block gap-top" href="#/viaggio/${encodeURIComponent(id)}/questionario/1">${X.prefsOf(trip).done ? '✏️ Modifica le risposte' : '▶️ Rispondi al questionario'}</a>
+    </section>
+    <section class="card">
       <h2>Backup di questo viaggio</h2>
       <p class="muted">Salva solo questo viaggio in un file.</p>
       <button class="btn secondary" id="export-one">⬇️ Esporta questo viaggio</button>
@@ -2177,6 +2198,580 @@ async function renderEdit(id) {
     toast('Viaggio eliminato');
     location.replace('#/');
   };
+}
+
+// ---------- Questionario (tappa 7) ----------
+// Una domanda per pagina; le risposte si salvano subito, così si può chiudere e riprendere quando si vuole
+async function saveAnswer(id, change) {
+  const fresh = await getTrip(id);
+  if (!fresh) return null;
+  fresh.prefs = { ...X.prefsOf(fresh) };
+  change(fresh, fresh.prefs);
+  fresh.prefs.updatedAt = new Date().toISOString();
+  await saveTrip(fresh);
+  return fresh;
+}
+
+async function renderQuiz(id, stepParam) {
+  const trip = await getTrip(id);
+  if (!trip) { location.replace('#/'); return; }
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
+  const go = (s) => location.replace(`${base}/questionario/${s}`);
+  setHeader('Questionario', { back: base });
+
+  if (stepParam === 'inizio') {
+    $app.innerHTML = `
+      <section class="card quiz-intro">
+        <div class="quiz-big">🧭</div>
+        <h2>Viaggio creato! Due minuti per noi?</h2>
+        <p class="muted">9 domande veloci sul vostro modo di viaggiare: bastano dei tocchi. Servono per suggerirvi i luoghi giusti nella scheda <b>Esplora</b>.</p>
+        <p class="muted small">Puoi saltare qualsiasi domanda e cambiare le risposte quando vuoi da ⚙️ Impostazioni viaggio.</p>
+      </section>
+      <div class="bottom-actions">
+        <button class="btn secondary" id="later">Più tardi</button>
+        <button class="btn" id="go">Iniziamo</button>
+      </div>`;
+    document.getElementById('later').onclick = () => location.replace(base);
+    document.getElementById('go').onclick = () => go(1);
+    return;
+  }
+
+  if (stepParam === 'fine') {
+    const sum = X.summary(trip);
+    $app.innerHTML = `
+      <section class="card quiz-intro">
+        <div class="quiz-big">🎉</div>
+        <h2>Fatto, grazie!</h2>
+        <p class="muted">Adesso i suggerimenti di Esplora seguono le vostre risposte.</p>
+        ${sum.length ? `<div class="pref-sum">${sum.map(([k, v]) => `<div class="info-row"><span class="muted">${k}</span><b>${esc(v)}</b></div>`).join('')}</div>` : ''}
+      </section>
+      <div class="bottom-actions">
+        <button class="btn secondary" id="home">Torna al viaggio</button>
+        <button class="btn" id="xp">🧭 Vai a Esplora</button>
+      </div>`;
+    document.getElementById('home').onclick = () => location.replace(base);
+    document.getElementById('xp').onclick = () => location.replace(`${base}/esplora`);
+    return;
+  }
+
+  let n = parseInt(stepParam, 10);
+  if (!(n >= 1 && n <= X.TOTAL)) n = 1;
+  const q = X.QUESTIONS[n - 1];
+  const prefs = X.prefsOf(trip);
+  const next = () => (n < X.TOTAL ? go(n + 1) : finish());
+  const finish = async () => { await saveAnswer(id, (t, p) => { p.done = true; }); go('fine'); };
+
+  // Valore attuale della risposta
+  let value;
+  if (q.key === 'move') value = trip.travelMode || '';
+  else if (q.options) value = q.multi ? [...(prefs[q.key] || [])] : prefs[q.key] || '';
+  const people = trip.participants.map((p) => ({ ...p }));
+
+  const optHtml = (o) => {
+    const on = q.multi ? value.includes(o.value) : value === o.value;
+    return `<button type="button" class="q-opt ${on ? 'on' : ''}" data-v="${o.value}">
+      <span class="q-icon">${o.icon}</span><span class="q-text"><b>${esc(o.label)}</b>${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</span>
+      ${q.multi ? `<span class="q-check">${on ? '✓' : ''}</span>` : ''}</button>`;
+  };
+  const answered = () => (q.key === 'people' || q.key === 'budget' ? true : q.multi ? value.length > 0 : !!value);
+
+  $app.innerHTML = `
+    <div class="steps quiz-steps">${X.QUESTIONS.map((x) => `<span class="${x.n <= n ? 'on' : ''}"></span>`).join('')}</div>
+    <p class="step-label">Domanda ${n} di ${X.TOTAL}</p>
+    <section class="card form quiz-card">
+      <h2 class="quiz-title">${esc(q.title)}</h2>
+      ${q.hint ? `<p class="muted">${esc(q.hint)}</p>` : ''}
+      ${q.options ? `<div class="q-list" id="opts">${q.options.map(optHtml).join('')}</div>` : ''}
+      ${q.key === 'people' ? '<div id="people"></div>' : ''}
+      ${q.key === 'budget' ? `
+        <label class="amount-label">Budget in euro
+          <div class="amount-wrap"><input type="text" inputmode="decimal" id="q-budget" value="${amountInput(trip.budget)}" placeholder="es. 2000"><span>€</span></div>
+        </label>
+        <p class="muted small">Lascia vuoto se non volete un budget.</p>` : ''}
+      <p class="error" id="err" hidden></p>
+    </section>
+    <div class="bottom-actions">
+      ${n > 1 ? '<button class="btn secondary" id="prev">Indietro</button>' : ''}
+      <button class="btn ${answered() ? '' : 'secondary'}" id="next">${answered() ? (n < X.TOTAL ? 'Avanti' : 'Fine') : 'Salta'}</button>
+    </div>`;
+
+  const nextBtn = document.getElementById('next');
+  const refreshNext = () => {
+    nextBtn.textContent = answered() ? (n < X.TOTAL ? 'Avanti' : 'Fine') : 'Salta';
+    nextBtn.classList.toggle('secondary', !answered());
+  };
+  const err = (msg) => { const e = document.getElementById('err'); e.textContent = msg; e.hidden = false; };
+  const prev = document.getElementById('prev');
+  if (prev) prev.onclick = () => go(n - 1);
+  if (q.key === 'people') participantsEditor(document.getElementById('people'), people);
+
+  const saveCurrent = async () => {
+    if (q.key === 'move') {
+      if (value) await saveAnswer(id, (t) => { t.travelMode = value; });
+    } else if (q.options) {
+      await saveAnswer(id, (t, p) => { if (q.multi ? value.length : value) p[q.key] = value; else delete p[q.key]; });
+    }
+  };
+
+  const opts = document.getElementById('opts');
+  if (opts) opts.onclick = async (e) => {
+    const b = e.target.closest('.q-opt');
+    if (!b) return;
+    const v = b.dataset.v;
+    if (q.multi) {
+      if (value.includes(v)) value = value.filter((x) => x !== v);
+      else if (v === 'none') value = ['none']; // "Nessuna" toglie le altre
+      else {
+        value = value.filter((x) => x !== 'none');
+        if (value.length >= q.multi) { toast(`Al massimo ${q.multi}: togline una per sceglierne un'altra`); return; }
+        value.push(v);
+      }
+      opts.innerHTML = q.options.map(optHtml).join('');
+      refreshNext();
+      await saveCurrent();
+      return;
+    }
+    // Una sola risposta: si salva e si passa subito alla domanda dopo
+    value = v;
+    opts.querySelectorAll('.q-opt').forEach((x) => x.classList.toggle('on', x === b));
+    await saveCurrent();
+    setTimeout(next, 180);
+  };
+
+  nextBtn.onclick = async () => {
+    if (q.key === 'people') {
+      const clean = cleanParticipants(people);
+      if (!clean.length) return err('Serve almeno una persona con il nome.');
+      const keep = new Set(clean.map((p) => p.id));
+      const orphan = expensesOf(trip).filter((x) => !keep.has(x.payerId) && trip.participants.some((p) => p.id === x.payerId));
+      if (orphan.length && !await confirmBox(`Hai tolto una persona che ha pagato ${orphan.length === 1 ? '1 spesa' : `${orphan.length} spese`}. Le spese restano nel totale, ma senza nome. Continuare?`, 'Continua')) return;
+      await saveAnswer(id, (t) => { t.participants = clean; });
+    }
+    if (q.key === 'budget') {
+      const txt = document.getElementById('q-budget').value.trim();
+      const cents = txt ? parseAmount(txt) : null;
+      if (txt && !cents) return err('Scrivi un importo, per esempio 1500, oppure lascia vuoto.');
+      await saveAnswer(id, (t) => { t.budget = cents || null; });
+    }
+    next();
+  };
+}
+
+// ---------- Scheda: Esplora (tappa 7) ----------
+const XP_CAT = 'valigia.exploreCat';
+const XP_VIEW = 'valigia.exploreView';
+const XP_CACHE = 'valigia.explore.';
+const wishOf = (trip) => (Array.isArray(trip.wishlist) ? trip.wishlist : []);
+const wishKey = (p) => p.placeId || `${p.name.toLowerCase()}|${(+p.lat).toFixed(4)}|${(+p.lon).toFixed(4)}`;
+const isWished = (trip, p) => wishOf(trip).some((w) => wishKey(w) === wishKey(p));
+// Il giorno in cui un luogo è già nell'itinerario (stesso nome, a meno di 150 m), altrimenti 0
+const plannedDay = (trip, p) => (stopsOf(trip).find((x) => x.name === p.name.slice(0, 80) && M.hasCoords(x) && M.metersBetween(x, p) < 150) || {}).day || 0;
+const walkMin = (m) => Math.max(1, Math.round((m * 1.25) / 75)); // a piedi, con le curve delle strade
+
+// Risultati ricordati per un giorno: tornare in Esplora non consuma crediti
+function cacheGet(key) {
+  try {
+    const v = JSON.parse(localStorage.getItem(XP_CACHE + key) || 'null');
+    return v && Date.now() - v.t < 86400000 ? v.list : null;
+  } catch { return null; }
+}
+function cachePut(key, list) {
+  try {
+    Object.keys(localStorage).filter((k) => k.startsWith(XP_CACHE)).forEach((k) => {
+      try { if (Date.now() - JSON.parse(localStorage.getItem(k)).t > 86400000) localStorage.removeItem(k); } catch { localStorage.removeItem(k); }
+    });
+    localStorage.setItem(XP_CACHE + key, JSON.stringify({ t: Date.now(), list }));
+  } catch { /* memoria piena: pazienza */ }
+}
+
+// Posizione dell'alloggio (cercata dall'indirizzo una volta sola, come sulla mappa)
+async function hotelSpot(trip, b) {
+  if (M.hasCoords(b)) return b;
+  const q = b.from || [b.title, trip.destination].filter(Boolean).join(', ');
+  if (!q || b.geoQ === q || !M.hasKey()) return null;
+  try {
+    const r = await M.geocode(q, await tripCenter(trip));
+    const ok = r && !(!b.from && COARSE.has(r.type));
+    const fresh = await getTrip(trip.id);
+    const fb = fresh && bookingsOf(fresh).find((x) => x.id === b.id);
+    for (const x of [b, fb].filter(Boolean)) { x.geoQ = q; if (ok) { x.lat = r.lat; x.lon = r.lon; } }
+    if (fb) await saveTrip(fresh);
+    return ok ? b : null;
+  } catch { return null; }
+}
+
+// Le zone in cui cercare: centro della destinazione, alloggi, tappe, dove sono adesso
+function zoneKey(id) { return `valigia.exploreZone.${id}`; }
+function savedZone(id) { try { return JSON.parse(localStorage.getItem(zoneKey(id)) || 'null'); } catch { return null; } }
+async function resolveZone(trip, z) {
+  const hotels = bookingsOf(trip).filter((b) => b.type === 'alloggio');
+  const st = tripStatus(trip);
+  if (z && z.kind === 'me') {
+    const pos = await M.myPosition();
+    return { ...pos, kind: 'me', label: 'Vicino a me', near: 'a te', day: st.kind === 'now' ? st.day : null };
+  }
+  if (z && z.kind === 'stop') {
+    const s = stopsOf(trip).find((x) => x.id === z.id && M.hasCoords(x));
+    if (s) return { lat: s.lat, lon: s.lon, kind: 'stop', id: s.id, label: `Vicino a: ${s.name}`, near: 'alla tappa', day: s.day };
+  }
+  if (z && z.kind === 'hotel') {
+    const b = hotels.find((x) => x.id === z.id);
+    const spot = b && await hotelSpot(trip, b);
+    if (spot) return { lat: spot.lat, lon: spot.lon, kind: 'hotel', id: b.id, label: `Vicino all'alloggio: ${b.title}`, near: 'all\'alloggio', day: st.kind === 'now' ? st.day : null };
+  }
+  if (!z) {
+    // Prima volta: l'alloggio di oggi (o il primo), altrimenti il centro della destinazione
+    const date = st.kind === 'now' ? todayStr() : trip.startDate;
+    const sorted = hotels.slice().sort((a, b) => ((a.startDate <= date && bookingEnd(a) >= date) ? -1 : 0) - ((b.startDate <= date && bookingEnd(b) >= date) ? -1 : 0));
+    for (const b of sorted) {
+      const spot = await hotelSpot(trip, b);
+      if (spot) return { lat: spot.lat, lon: spot.lon, kind: 'hotel', id: b.id, label: `Vicino all'alloggio: ${b.title}`, near: 'all\'alloggio', day: st.kind === 'now' ? st.day : null };
+    }
+  }
+  const c = await tripCenter(trip);
+  if (!c) return null;
+  return { lat: c.lat, lon: c.lon, kind: 'dest', label: trip.destination ? `Centro di ${trip.destination}` : 'Centro del viaggio', near: 'al centro', day: st.kind === 'now' ? st.day : null };
+}
+
+function zoneDialog(trip) {
+  return new Promise((resolve) => {
+    const hotels = bookingsOf(trip).filter((b) => b.type === 'alloggio');
+    const total = tripDays(trip);
+    const stops = stopsOf(trip).filter((x) => M.hasCoords(x) && x.day >= 1 && x.day <= total);
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-wrap';
+    wrap.innerHTML = `
+      <div class="modal zone-modal" role="dialog" aria-modal="true">
+        <h2>Dove cerco?</h2>
+        <div class="zone-list">
+          <button class="zone-item" data-k="me">📍 <b>Vicino a me</b><small>serve la posizione del telefono</small></button>
+          ${hotels.map((b) => `<button class="zone-item" data-k="hotel" data-id="${esc(b.id)}">🏨 <b>${esc(b.title)}</b><small>il vostro alloggio</small></button>`).join('')}
+          <button class="zone-item" data-k="dest">🗺️ <b>${trip.destination ? `Centro di ${esc(trip.destination)}` : 'Centro del viaggio'}</b><small>la destinazione</small></button>
+          ${stops.length ? `<p class="muted small zone-sep">Vicino a una tappa</p>${stops.map((x) => `<button class="zone-item" data-k="stop" data-id="${esc(x.id)}">${kindOf(x.kind).icon} <b>${esc(x.name)}</b><small>giorno ${x.day}</small></button>`).join('')}` : ''}
+        </div>
+        <button class="btn secondary gap-top" data-a="no">Annulla</button>
+      </div>`;
+    wrap.addEventListener('click', (e) => {
+      const b = e.target.closest('.zone-item');
+      if (b) { wrap.remove(); resolve({ kind: b.dataset.k, id: b.dataset.id || '' }); return; }
+      if (e.target === wrap || e.target.dataset.a === 'no') { wrap.remove(); resolve(null); }
+    });
+    document.body.appendChild(wrap);
+  });
+}
+
+// Aggiunge un luogo a un giorno dell'itinerario (con un tocco: si sceglie solo il giorno)
+async function addPlaceToDay(trip, p, kind, presetDay = null) {
+  const st = tripStatus(trip);
+  const n = presetDay || await pickDayDialog(trip, st.kind === 'now' ? st.day : null, `Aggiungi "${p.name.slice(0, 40)}" al giorno…`);
+  if (!n) return null;
+  const fresh = await getTrip(trip.id);
+  if (!fresh) return null;
+  const first = !stopsOfDay(fresh, n).length && X.startOf(fresh);
+  const stop = {
+    id: uid(), name: p.name.slice(0, 80), day: n, time: first ? first.time : '', duration: null, kind,
+    address: (p.address || '').slice(0, 160), note: '', done: false, createdAt: new Date().toISOString(), lat: p.lat, lon: p.lon,
+  };
+  placeStop(fresh, stop);
+  // Ora è nell'itinerario: lo tolgo da "Da vedere"
+  fresh.wishlist = wishOf(fresh).filter((w) => wishKey(w) !== wishKey(p));
+  await saveTrip(fresh);
+  Object.assign(trip, { stops: fresh.stops, wishlist: fresh.wishlist });
+  toast(`Aggiunto al giorno ${n}${first ? ` alle ${first.time}` : ''}`);
+  return n;
+}
+
+async function toggleWish(trip, p, cat) {
+  const fresh = await getTrip(trip.id);
+  if (!fresh) return false;
+  const list = wishOf(fresh);
+  const on = list.some((w) => wishKey(w) === wishKey(p));
+  fresh.wishlist = on ? list.filter((w) => wishKey(w) !== wishKey(p)) : [...list, {
+    id: uid(), placeId: p.placeId || '', name: p.name.slice(0, 80), address: (p.address || '').slice(0, 160), lat: p.lat, lon: p.lon,
+    kind: X.stopKind(p, cat), icon: X.placeIcon(p, cat), why: (p.reasons || [])[0] || '', addedAt: new Date().toISOString(),
+  }];
+  await saveTrip(fresh);
+  trip.wishlist = fresh.wishlist;
+  toast(on ? 'Tolto da "Da vedere"' : 'Salvato in "Da vedere" ⭐');
+  return !on;
+}
+
+// Dettaglio di un luogo: indirizzo, perché ve lo suggeriamo, orari, e i pulsanti
+function placeSheet(trip, p, cat, onChange) {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap sheet-bottom';
+  const icon = p.icon || X.placeIcon(p, cat);
+  const draw = () => {
+    const lines = M.hoursLines(p.hours);
+    const web = safeLink(p.website);
+    const tel = String(p.phone || '').split(/[;,]/)[0].trim();
+    wrap.innerHTML = `
+      <div class="modal place-modal" role="dialog" aria-modal="true">
+        <button class="panel-close" data-a="x" aria-label="Chiudi">✕</button>
+        <div class="panel-title">${icon} ${esc(p.name)}</div>
+        ${p.address ? `<div class="muted small">${esc(p.address)}</div>` : ''}
+        ${p.distance != null ? `<div class="muted small">a ${M.distLabel(p.distance)} · circa ${walkMin(p.distance)} min a piedi</div>` : ''}
+        ${(p.reasons || []).length ? `<div class="why-list">${p.reasons.map((r) => `<span class="why">✨ ${esc(r)}</span>`).join('')}</div>` : p.why ? `<div class="why-list"><span class="why">✨ ${esc(p.why)}</span></div>` : ''}
+        <div id="pinfo">
+          ${lines.length ? `<div class="place-hours"><b>🕒 Orari</b>${lines.map((l) => `<div>${esc(l)}</div>`).join('')}</div>` : ''}
+          ${web ? `<div class="small gap-top">🌐 <a class="link" href="${esc(web)}" target="_blank" rel="noopener">${esc(web.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '').slice(0, 40))}</a></div>` : ''}
+          ${tel ? `<div class="small">📞 <a class="link" href="tel:${esc(tel.replace(/[^\d+]/g, ''))}">${esc(tel)}</a></div>` : ''}
+          ${!lines.length && !web && !tel ? `<p class="muted small gap-top">${p.placeId && !p.detailsTried ? 'Cerco orari e sito…' : 'Orari e sito non conosciuti: guarda su Google Maps.'}</p>` : ''}
+        </div>
+        <div class="row gap-top">
+          <button class="btn" data-a="add">📍 Aggiungi a un giorno</button>
+          <button class="btn secondary" data-a="wish">${isWished(trip, p) ? '★ Salvato' : '☆ Da vedere'}</button>
+        </div>
+        <div class="row gap-top">
+          <a class="btn secondary" href="${directionsLink(`${p.lat},${p.lon}`, trip)}" target="_blank" rel="noopener">${modeOf(trip).icon} Portami qui</a>
+          <a class="btn secondary" href="${mapsLink([p.name, p.address].filter(Boolean).join(', '))}" target="_blank" rel="noopener">🌐 Google Maps</a>
+        </div>
+        <div class="powered">Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a></div>
+      </div>`;
+  };
+  draw();
+  if (!p.hours && !p.website && !p.phone && p.placeId && !p.detailsTried) {
+    p.detailsTried = true;
+    M.placeDetails(p.placeId).then((d) => { if (d) Object.assign(p, { hours: d.hours, website: d.website, phone: d.phone }); })
+      .catch(() => {}).finally(() => { if (wrap.isConnected) draw(); });
+  }
+  wrap.addEventListener('click', async (e) => {
+    const a = e.target.closest('[data-a]')?.dataset.a;
+    if (e.target === wrap || a === 'x') { wrap.remove(); return; }
+    if (a === 'wish') { await toggleWish(trip, p, cat); draw(); onChange && onChange(); }
+    if (a === 'add') {
+      wrap.remove();
+      if (await addPlaceToDay(trip, p, p.kind || X.stopKind(p, cat))) onChange && onChange();
+    }
+  });
+  document.body.appendChild(wrap);
+}
+
+async function renderExplore(id) {
+  const trip = await getTrip(id);
+  if (!trip) { location.replace('#/'); return; }
+  tripHeader(trip);
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
+  const prefs = X.prefsOf(trip);
+  const order = X.exploreOrder(trip);
+  let catV = localStorage.getItem(XP_CAT);
+  if (catV !== 'wish' && !X.exploreOf(catV)) catV = order[0].value;
+  let view = localStorage.getItem(XP_VIEW) === 'map' ? 'map' : 'list';
+  let diet = X.defaultDiet(trip);
+  let shown = 15;
+  let results = [];
+  let zone = null;
+
+  $app.innerHTML = `
+    ${prefs.done ? '' : `
+      <a class="card quiz-cta" href="${base}/questionario/1">
+        <b>✨ Suggerimenti su misura</b>
+        <span class="muted small">Rispondi a 9 domande veloci (2-3 minuti) e i luoghi qui sotto si ordinano secondo i vostri gusti.</span>
+      </a>`}
+    <div class="xp-cats" id="cats">
+      ${order.map((c) => `<button type="button" class="xp-cat ${c.value === catV ? 'on' : ''}" data-c="${c.value}"><span>${c.icon}</span>${esc(c.label)}</button>`).join('')}
+      <button type="button" class="xp-cat wish ${catV === 'wish' ? 'on' : ''}" data-c="wish"><span>⭐</span>Da vedere <i id="wish-n">${wishOf(trip).length || ''}</i></button>
+    </div>
+    <div id="xp-body"></div>`;
+  $app.appendChild(fabMenu(id));
+  $app.appendChild(tabBar(id, 'esplora'));
+  const body = document.getElementById('xp-body');
+  const updWishN = () => { const w = document.getElementById('wish-n'); if (w) w.textContent = wishOf(trip).length || ''; };
+
+  document.getElementById('cats').onclick = (e) => {
+    const b = e.target.closest('.xp-cat');
+    if (!b || b.dataset.c === catV) return;
+    catV = b.dataset.c;
+    localStorage.setItem(XP_CAT, catV);
+    document.querySelectorAll('.xp-cat').forEach((x) => x.classList.toggle('on', x === b));
+    shown = 15;
+    show();
+  };
+
+  // ⭐ Da vedere: i luoghi salvati, da mettere in un giorno quando volete
+  const showWish = () => {
+    const list = wishOf(trip);
+    body.innerHTML = `
+      <section class="card">
+        <h2>⭐ Da vedere</h2>
+        ${list.length ? `<p class="muted small">I luoghi che avete salvato. Toccate <b>+ Giorno</b> per metterli nell'itinerario.</p>
+          <div class="xp-list">${list.map((w, i) => `
+            <div class="xp-item" data-i="${i}">
+              <button class="xp-main" data-a="open"><span class="xp-icon">${w.icon || '📍'}</span>
+                <span class="xp-text"><b>${esc(w.name)}</b>${w.address ? `<small class="muted">${esc(w.address)}</small>` : ''}${w.why ? `<small class="why-inline">✨ ${esc(w.why)}</small>` : ''}</span></button>
+              <div class="xp-actions"><button class="xp-btn" data-a="add">+ Giorno</button><button class="xp-btn ghost" data-a="del" aria-label="Togli">✕</button></div>
+            </div>`).join('')}</div>`
+        : '<p class="muted">Ancora niente. Quando un luogo vi incuriosisce, toccate ☆ per salvarlo qui e decidere dopo in che giorno andarci.</p>'}
+      </section>`;
+    body.querySelectorAll('.xp-item').forEach((row) => {
+      const w = list[+row.dataset.i];
+      row.onclick = async (e) => {
+        const a = e.target.closest('[data-a]')?.dataset.a;
+        if (a === 'open') placeSheet(trip, w, null, () => { updWishN(); showWish(); });
+        if (a === 'add' && await addPlaceToDay(trip, w, w.kind || 'visita')) { updWishN(); showWish(); }
+        if (a === 'del') { await toggleWish(trip, w, null); updWishN(); showWish(); }
+      };
+    });
+  };
+
+  const itemHtml = (p, i, cat) => `
+    <div class="xp-item" data-i="${i}">
+      <button class="xp-main" data-a="open"><span class="xp-icon">${X.placeIcon(p, cat)}</span>
+        <span class="xp-text"><b>${esc(p.name)}</b>
+          <small class="muted">${M.distLabel(p.distance)} · ${walkMin(p.distance)} min a piedi${p.line2 ? ` · ${esc(p.line2.split(',')[0])}` : ''}</small>
+          ${p.reasons.length ? `<small class="why-inline">✨ ${esc(p.reasons.join(' · '))}</small>` : ''}</span></button>
+      <div class="xp-actions">
+        ${plannedDay(trip, p) ? `<button class="xp-btn done" data-a="add" aria-label="Già nell'itinerario">✓ G${plannedDay(trip, p)}</button>` : '<button class="xp-btn" data-a="add" aria-label="Aggiungi a un giorno">+ Giorno</button>'}
+        <button class="xp-btn ghost ${isWished(trip, p) ? 'on' : ''}" data-a="wish" aria-label="Da vedere">${isWished(trip, p) ? '★' : '☆'}</button>
+      </div>
+    </div>`;
+
+  const drawResults = (cat) => {
+    const box = document.getElementById('xp-results');
+    if (!box) return;
+    if (!results.length) {
+      box.innerHTML = `<p class="muted">Nessun luogo trovato qui intorno${diet ? ' con questo filtro' : ''}. ${diet ? 'Prova a togliere il filtro, oppure ' : 'Prova a '}cambiare zona.</p>`;
+      return;
+    }
+    if (view === 'map') {
+      box.innerHTML = '<div class="xp-map" id="xp-map"></div><p class="muted small center">Tocca un segnaposto per i dettagli. In cima all\'elenco ci sono i più adatti a voi.</p>';
+      drawMap(cat);
+      return;
+    }
+    box.innerHTML = `
+      <div class="xp-list">${results.slice(0, shown).map((p, i) => itemHtml(p, i, cat)).join('')}</div>
+      ${results.length > shown ? `<button class="btn secondary block gap-top" id="more">Mostra altri ${Math.min(15, results.length - shown)}</button>` : ''}`;
+    box.querySelectorAll('.xp-item').forEach((row) => {
+      const p = results[+row.dataset.i];
+      row.onclick = async (e) => {
+        const a = e.target.closest('[data-a]')?.dataset.a;
+        if (a === 'open') placeSheet(trip, p, cat, () => { updWishN(); drawResults(cat); });
+        if (a === 'add' && await addPlaceToDay(trip, p, X.stopKind(p, cat))) drawResults(cat);
+        if (a === 'wish') { await toggleWish(trip, p, cat); updWishN(); drawResults(cat); }
+      };
+    });
+    const more = document.getElementById('more');
+    if (more) more.onclick = () => { shown += 15; drawResults(cat); };
+  };
+
+  const drawMap = async (cat) => {
+    const el = document.getElementById('xp-map');
+    const map = await safeMap(el, { center: zone, zoom: 14 });
+    if (!map) return;
+    if (zone.kind === 'me') M.addMeDot(map, zone);
+    else M.addPin(map, zone, zone.kind === 'hotel' ? '🏨' : zone.kind === 'stop' ? '📍' : '⭐', { small: true, color: '#7c3aed' });
+    const top = results.slice(0, 30);
+    top.forEach((p, i) => M.addPin(map, p, i < 9 ? String(i + 1) : X.placeIcon(p, cat), { small: i >= 9, color: i < 9 ? '#f97316' : '#94a3b8', onClick: () => placeSheet(trip, p, cat, updWishN) }));
+    M.fitTo(map, [zone, ...top.slice(0, 15)], { padding: 40, maxZoom: 16 });
+  };
+
+  const show = async () => {
+    M.closeMaps();
+    if (catV === 'wish') { showWish(); return; }
+    const cat = X.exploreOf(catV);
+    if (!M.hasKey()) {
+      body.innerHTML = '<section class="card"><p>Per suggerirvi i luoghi serve la chiave gratuita di Geoapify (una volta sola).</p><a class="btn block" href="#/impostazioni">Aggiungi la chiave</a></section>';
+      return;
+    }
+    body.innerHTML = `
+      <section class="card xp-head">
+        <div class="zone-row"><span class="small" id="zone-lbl">📍 Cerco la zona…</span><button class="link-more as-btn" id="zone-btn">Cambia</button></div>
+        ${cat.value === 'food' ? `
+          <div class="chips xp-diets" id="diets">
+            <button class="chip small-chip ${diet ? '' : 'on'}" data-d="">Tutti</button>
+            ${X.DIETS.map((d) => `<button class="chip small-chip ${diet === d.value ? 'on' : ''}" data-d="${d.value}">${d.label}</button>`).join('')}
+          </div>
+          ${diet ? '<p class="muted small">Attenzione: i dati gratuiti indicano vegetariano, vegano e senza glutine solo per una parte dei locali. Altri posti adatti potrebbero non comparire.</p>' : ''}` : ''}
+        <div class="seg gap-top" id="view">
+          <button class="seg-btn ${view === 'list' ? 'on' : ''}" data-v="list">☰ Lista</button>
+          <button class="seg-btn ${view === 'map' ? 'on' : ''}" data-v="map">🗺️ Mappa</button>
+        </div>
+      </section>
+      <section class="card"><div id="xp-results"><p class="muted">Cerco ${esc(cat.label.toLowerCase())}…</p></div></section>`;
+    document.getElementById('zone-btn').onclick = async () => {
+      const z = await zoneDialog(trip);
+      if (!z) return;
+      localStorage.setItem(zoneKey(id), JSON.stringify(z));
+      zone = null;
+      show();
+    };
+    document.getElementById('view').onclick = (e) => {
+      const b = e.target.closest('.seg-btn');
+      if (!b || b.dataset.v === view) return;
+      view = b.dataset.v;
+      localStorage.setItem(XP_VIEW, view);
+      document.querySelectorAll('#view .seg-btn').forEach((x) => x.classList.toggle('on', x === b));
+      M.closeMaps();
+      drawResults(cat);
+    };
+    const dz = document.getElementById('diets');
+    if (dz) dz.onclick = (e) => {
+      const b = e.target.closest('.chip');
+      if (!b || b.dataset.d === diet) return;
+      diet = b.dataset.d;
+      show();
+    };
+
+    const box = document.getElementById('xp-results');
+    const hash = location.hash;
+    try {
+      if (!zone) zone = await resolveZone(trip, savedZone(id));
+    } catch (e) {
+      box.innerHTML = `<p class="error">${esc(e.message)}</p><p class="muted small">Tocca "Cambia" e scegli un'altra zona, per esempio l'alloggio o il centro.</p>`;
+      document.getElementById('zone-lbl').textContent = '📍 Zona non trovata';
+      return;
+    }
+    if (location.hash !== hash) return;
+    if (!zone) {
+      box.innerHTML = '<p class="muted">Non so dove cercare: scrivi la destinazione del viaggio in ⚙️ Impostazioni viaggio, oppure tocca "Cambia" e scegli "Vicino a me".</p>';
+      document.getElementById('zone-lbl').textContent = '📍 Zona da scegliere';
+      return;
+    }
+    document.getElementById('zone-lbl').textContent = `📍 ${zone.label}`;
+    const radius = X.exploreRadius(trip);
+    const dietObj = X.DIETS.find((d) => d.value === diet);
+    const key = `${cat.value}|${diet}|${zone.lat.toFixed(3)},${zone.lon.toFixed(3)}|${radius}`;
+    let list = cacheGet(key);
+    if (!list) {
+      try {
+        list = await M.explore(cat.cats, cat.alt, zone, radius, cat.value === 'food' && dietObj ? dietObj.cond : '');
+        cachePut(key, list);
+      } catch (e) {
+        if (location.hash !== hash) return;
+        box.innerHTML = `<p class="error">${esc(e.message)}</p>${e.kind === 'nokey' || e.kind === 'badkey' ? '<a class="btn secondary block" href="#/impostazioni">Vai alle Impostazioni</a>' : ''}`;
+        return;
+      }
+    }
+    if (location.hash !== hash || catV !== cat.value) return;
+    const nearStops = zone.day ? placedOf(stopsOfDay(trip, zone.day)) : [];
+    results = X.rank(list, { trip, cat, zoneLabel: zone.near, nearStops, radius }, M.metersBetween);
+    drawResults(cat);
+  };
+  show();
+}
+
+// Nell'Itinerario: aggiungere a questo giorno un luogo salvato in "Da vedere"
+function wishPickDialog(trip, day) {
+  const list = wishOf(trip);
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = `
+    <div class="modal zone-modal" role="dialog" aria-modal="true">
+      <h2>⭐ Da vedere → giorno ${day}</h2>
+      <div class="zone-list">${list.map((w, i) => `<button class="zone-item" data-i="${i}">${w.icon || '📍'} <b>${esc(w.name)}</b>${w.why ? `<small>${esc(w.why)}</small>` : ''}</button>`).join('')}</div>
+      <button class="btn secondary gap-top" data-a="no">Annulla</button>
+    </div>`;
+  wrap.addEventListener('click', async (e) => {
+    const b = e.target.closest('.zone-item');
+    if (b) {
+      wrap.remove();
+      const w = list[+b.dataset.i];
+      if (await addPlaceToDay(trip, w, w.kind || 'visita', day)) render();
+      return;
+    }
+    if (e.target === wrap || e.target.dataset.a === 'no') wrap.remove();
+  });
+  document.body.appendChild(wrap);
 }
 
 // ---------- Mappe (tappa 5) ----------
@@ -2699,6 +3294,8 @@ async function render() {
       if (parts[2] === 'spese' && parts[3]) return await renderExpenseForm(parts[1], parts[3]);
       if (parts[2] === 'spese') return await renderExpenses(parts[1]);
       if (parts[2] === 'itinerario') return await renderItinerary(parts[1], parts[3]);
+      if (parts[2] === 'esplora') return await renderExplore(parts[1]);
+      if (parts[2] === 'questionario') return await renderQuiz(parts[1], parts[3]);
       if (parts[2] === 'mappa') return await renderMap(parts[1], parts[3]);
       if (parts[2] === 'tappe' && parts[3] === 'nuova') return await renderStopForm(parts[1], null, parts[4]);
       if (parts[2] === 'tappe' && parts[3] && parts[4] === 'modifica') return await renderStopForm(parts[1], parts[3]);

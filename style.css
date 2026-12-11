@@ -312,3 +312,55 @@ body.map-screen .content { padding:0; max-width:none; }
 .wd-temp { font-size:.95rem; margin-top:2px; }
 .wd-rain { font-size:.75rem; color:#0369a1; }
 .weather-card[hidden] { display:none; }
+/* ---------- Tappa 7: questionario ed Esplora ---------- */
+.quiz-steps span { height:5px; }
+.quiz-intro { text-align:center; }
+.quiz-big { font-size:3rem; margin:4px 0 8px; }
+.quiz-title { font-size:1.3rem; }
+.q-list { display:flex; flex-direction:column; gap:10px; margin-top:12px; }
+.q-opt { display:flex; align-items:center; gap:14px; width:100%; padding:14px 16px; border:2px solid var(--line); border-radius:14px; background:#fff; font-family:inherit; font-size:1.05rem; color:var(--text); text-align:left; cursor:pointer; }
+.q-opt.on { border-color:var(--primary); background:#e0f2fe; }
+.q-icon { font-size:1.7rem; min-width:2.2rem; text-align:center; }
+.q-text { flex:1; display:flex; flex-direction:column; }
+.q-text small { color:var(--muted); font-size:.88rem; margin-top:2px; }
+.q-check { width:28px; height:28px; border-radius:8px; border:2px solid #cbd5e1; display:flex; align-items:center; justify-content:center; font-weight:800; color:#fff; }
+.q-opt.on .q-check { background:var(--primary); border-color:var(--primary); }
+.pref-sum { margin-top:8px; text-align:left; }
+.quiz-cta { display:flex; flex-direction:column; gap:4px; border-left:6px solid #f59e0b; background:#fffbeb; }
+.xp-cats { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px; }
+.xp-cat { display:flex; align-items:center; gap:8px; padding:12px; border:2px solid var(--line); border-radius:14px; background:#fff; font-family:inherit; font-size:.95rem; font-weight:600; color:var(--text); text-align:left; cursor:pointer; }
+.xp-cat span { font-size:1.4rem; }
+.xp-cat.on { border-color:var(--primary); background:#e0f2fe; }
+.xp-cat.wish { grid-column:1 / -1; justify-content:center; }
+.xp-cat i { font-style:normal; background:#f59e0b; color:#fff; border-radius:999px; padding:0 8px; font-size:.8rem; }
+.xp-cat i:empty { display:none; }
+.zone-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.zone-row .as-btn { margin:0; white-space:nowrap; }
+.xp-diets { margin-top:10px; }
+.small-chip { padding:6px 12px; font-size:.9rem; }
+.xp-list { display:flex; flex-direction:column; }
+.xp-item { display:flex; align-items:center; gap:6px; padding:8px 0; border-bottom:1px solid var(--line); }
+.xp-item:last-child { border-bottom:0; }
+.xp-main { flex:1; display:flex; align-items:flex-start; gap:10px; background:none; border:0; padding:4px 0; font-family:inherit; color:var(--text); text-align:left; cursor:pointer; min-width:0; }
+.xp-icon { font-size:1.5rem; min-width:2rem; text-align:center; }
+.xp-text { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.xp-text b { font-size:1rem; }
+.why-inline { color:#b45309; font-size:.82rem; }
+.xp-actions { display:flex; flex-direction:column; gap:6px; align-items:stretch; }
+.xp-btn { border:0; background:var(--primary); color:#fff; border-radius:10px; padding:8px 10px; font:inherit; font-size:.85rem; font-weight:700; white-space:nowrap; cursor:pointer; }
+.xp-btn.ghost { background:#f1f5f9; color:var(--text); font-size:1.1rem; padding:4px 10px; }
+.xp-btn.ghost.on { color:#f59e0b; }
+.xp-map { height:60vh; border-radius:12px; overflow:hidden; background:#e2e8f0; margin-bottom:8px; }
+.why-list { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.why { background:#fef3c7; color:#92400e; border-radius:999px; padding:4px 10px; font-size:.82rem; }
+.sheet-bottom { align-items:flex-end; padding:0; }
+.place-modal { position:relative; border-radius:16px 16px 0 0; max-width:560px; max-height:85vh; overflow:auto; padding-bottom:calc(20px + env(safe-area-inset-bottom)); }
+.place-modal .panel-title { padding-right:36px; }
+.zone-modal { max-height:85vh; overflow:auto; }
+.zone-list { display:flex; flex-direction:column; gap:6px; }
+.zone-item { display:grid; grid-template-columns:auto 1fr; column-gap:10px; align-items:center; text-align:left; padding:12px; border:1px solid var(--line); border-radius:12px; background:#fff; font:inherit; color:var(--text); cursor:pointer; }
+.zone-item small { grid-column:2; color:var(--muted); font-size:.82rem; }
+.zone-sep { margin:10px 0 2px; }
+.pace-warn { margin-top:10px; }
+.center-link { display:block; text-align:center; margin-top:12px; }
+.xp-btn.done { background:#dcfce7; color:#166534; }

@@ -62,7 +62,22 @@ const cleanPlace = (r) => ({
   country: r.country || '',
   categories: r.categories || [],
   distance: Number.isFinite(r.distance) ? r.distance : null,
+  ...tags(r),
 });
+// Qualche dato in più per i suggerimenti di Esplora (tappa 7): luogo famoso, cucina, diete
+function tags(r) {
+  const raw = (r.datasource && r.datasource.raw) || {};
+  const cat = r.catering || {};
+  const diet = cat.diet || {};
+  const yes = (v) => v === true || v === 'yes' || v === 'only';
+  return {
+    famous: !!(raw.wikidata || raw.wikipedia || (r.wiki_and_media && (r.wiki_and_media.wikidata || r.wiki_and_media.wikipedia))),
+    cuisine: String(cat.cuisine || raw.cuisine || '').toLowerCase(),
+    veg: yes(diet.vegetarian) || yes(raw['diet:vegetarian']) || (r.categories || []).some((c) => c.startsWith('vegetarian')),
+    vegan: yes(diet.vegan) || yes(raw['diet:vegan']) || (r.categories || []).some((c) => c.startsWith('vegan')),
+    glutenFree: yes(diet.gluten_free) || yes(raw['diet:gluten_free']) || (r.categories || []).includes('gluten_free'),
+  };
+}
 
 // Suggerimenti mentre si scrive un indirizzo
 // everywhere = true: cerca in tutto il mondo anche se il viaggio ha un Paese
@@ -118,6 +133,22 @@ export async function nearby(type, center, radius = 1500) {
   return placesFrom(data).map((p) => ({ ...p, name: p.name || type.unnamed || '' }))
     .filter((p) => p.name)
     .map((p) => ({ ...p, distance: metersBetween(center, p) }));
+}
+
+// Esplora (tappa 7): tanti tipi di luogo insieme, intorno a un punto. 40 risultati = 2 crediti.
+export async function explore(categories, alt, center, radius, conditions = '') {
+  const params = (cats) => ({
+    categories: cats, filter: `circle:${center.lon},${center.lat},${radius}`,
+    bias: `proximity:${center.lon},${center.lat}`, limit: 40, lang: 'it', ...(conditions ? { conditions } : {}),
+  });
+  let data;
+  try {
+    data = await call('/v2/places', params(categories));
+  } catch (e) {
+    if (e.kind !== 'bad' || !alt) throw e;
+    data = await call('/v2/places', params(alt));
+  }
+  return placesFrom(data).filter((p) => p.name).map((p) => ({ ...p, distance: metersBetween(center, p) }));
 }
 
 // Ricerca per nome intorno a un punto (es. "ramen", "Starbucks"): 2 crediti.
