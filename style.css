@@ -279,3 +279,4 @@ body.map-screen .content { padding:0; max-width:none; }
 .picker-bar { padding:12px 16px calc(12px + env(safe-area-inset-bottom)); box-shadow:0 -2px 8px rgba(0,0,0,.1); height:130px; }
 .picker-bar p { margin:0 0 10px; }
 .maplibregl-ctrl-attrib { font-size:.7rem; }
+.ac-world { display:block; width:100%; text-align:left; padding:10px 12px; border:0; border-bottom:1px solid var(--line); background:#f8fafc; font-family:inherit; font-size:.92rem; color:var(--primary); font-weight:600; cursor:pointer; }

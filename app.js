@@ -3,7 +3,7 @@ import { getAllTrips, getTrip, saveTrip, saveTrips, deleteTrip,
 import { prepareAttachment, blobToDataUrl, dataUrlToBlob } from './attachments.js';
 import * as M from './maps.js';
 
-const APP_VERSION = '0.6 · tappa 5';
+const APP_VERSION = '0.6.1 · tappa 5';
 
 // ---------- Service worker e installazione ----------
 if ('serviceWorker' in navigator) {
@@ -289,7 +289,11 @@ function cleanImported(t) {
     Object.entries(t.dayTitles).forEach(([k, v]) => { if (/^\d+$/.test(k) && typeof v === 'string' && v.trim()) dayTitles[k] = v.trim().slice(0, 40); });
   }
   const out = { ...t, expenses, budget, bookings, stops, dayTitles };
-  if (M.hasCoords(t.geo)) out.geo = { lat: t.geo.lat, lon: t.geo.lon }; else delete out.geo;
+  if (M.hasCoords(t.geo)) {
+    out.geo = { lat: t.geo.lat, lon: t.geo.lon };
+    if (/^[a-z]{2}$/.test(t.geo.cc || '')) out.geo.cc = t.geo.cc;
+    if (typeof t.geo.country === 'string') out.geo.country = t.geo.country.slice(0, 60);
+  } else delete out.geo;
   return out;
 }
 // Le coordinate si tengono solo se sono numeri veri
@@ -1048,8 +1052,8 @@ async function renderStopForm(id, sid, dayParam) {
   };
   updatePos();
   let near = trip.geo || placedOf(stopsOf(trip))[0] || null;
-  if (M.hasKey() && !near) tripCenter(trip).then((c) => { near = c; });
-  let timer = null, seq = 0, picks = [];
+  if (M.hasKey() && !near?.cc) tripCenter(trip).then((c) => { if (c) near = c; });
+  let timer = null, seq = 0, picks = [], everywhere = false;
   const hideAc = () => { ac.hidden = true; ac.innerHTML = ''; };
   addr.oninput = () => {
     if (addr.value.trim() !== coordsFor) { coords = null; updatePos(); }
@@ -1059,12 +1063,15 @@ async function renderStopForm(id, sid, dayParam) {
     timer = setTimeout(async () => {
       const my = ++seq;
       try {
-        picks = await M.autocomplete(t, near);
+        const inCountry = !everywhere && !!near?.cc;
+        picks = await M.autocomplete(t, near, everywhere);
         if (my !== seq) return;
-        ac.innerHTML = picks.length ? picks.map((p, i) => `
+        const where = near?.country || 'nel Paese del viaggio';
+        ac.innerHTML = (picks.length ? picks.map((p, i) => `
           <button type="button" class="ac-item" data-i="${i}"><b>${esc(p.line1)}</b><span class="muted small">${esc(p.line2)}</span></button>`).join('')
-          + '<div class="powered">Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a></div>'
-          : '<div class="ac-empty muted small">Nessun suggerimento: prova a scrivere anche la città.</div>';
+          : `<div class="ac-empty muted small">Nessun suggerimento${inCountry ? ` in ${esc(where)}` : ''}: prova a scrivere anche la città.</div>`)
+          + (inCountry ? `<button type="button" class="ac-world">🌍 Non è qui? Cerca fuori da ${esc(where)}</button>` : '')
+          + '<div class="powered">Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a></div>';
         ac.hidden = false;
       } catch (e) {
         if (my !== seq) return;
@@ -1074,8 +1081,9 @@ async function renderStopForm(id, sid, dayParam) {
     }, 350);
   };
   // pointerdown + preventDefault: il campo non perde il fuoco prima della scelta
-  ac.addEventListener('pointerdown', (e) => { if (e.target.closest('.ac-item')) e.preventDefault(); });
+  ac.addEventListener('pointerdown', (e) => { if (e.target.closest('.ac-item, .ac-world')) e.preventDefault(); });
   ac.addEventListener('click', (e) => {
+    if (e.target.closest('.ac-world')) { everywhere = true; addr.oninput(); return; }
     const b = e.target.closest('.ac-item');
     if (!b) return;
     const p = picks[+b.dataset.i];
@@ -1977,17 +1985,20 @@ async function findStopCoords(x, trip, near) {
 
 // Dove centrare la mappa: la destinazione del viaggio (cercata una volta sola e poi ricordata)
 async function tripCenter(trip) {
-  if (M.hasCoords(trip.geo)) return trip.geo;
+  // I viaggi della prima 0.6 hanno il centro ma non il Paese: in quel caso lo cerco di nuovo
+  if (M.hasCoords(trip.geo) && (trip.geo.cc || !trip.destination || !M.hasKey())) return trip.geo;
   if (trip.destination && M.hasKey()) {
     try {
       const r = await M.geocode(trip.destination);
       if (r) {
         const fresh = await getTrip(trip.id);
-        if (fresh) { fresh.geo = { lat: r.lat, lon: r.lon }; await saveTrip(fresh); }
-        trip.geo = { lat: r.lat, lon: r.lon };
+        const geo = { lat: r.lat, lon: r.lon, cc: r.cc, country: r.country };
+        if (fresh) { fresh.geo = geo; await saveTrip(fresh); }
+        trip.geo = geo;
         return trip.geo;
       }
     } catch { /* offline o senza crediti: va bene lo stesso */ }
+    if (M.hasCoords(trip.geo)) return trip.geo;
   }
   const any = stopsOf(trip).find(M.hasCoords);
   return any ? { lat: any.lat, lon: any.lon } : null;

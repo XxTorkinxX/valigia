@@ -35,6 +35,8 @@ async function call(path, params, key = getKey()) {
 }
 
 const bias = (near) => (hasCoords(near) ? { bias: `proximity:${near.lon},${near.lat}` } : {});
+// Se sappiamo in che Paese è il viaggio, si cerca solo lì (es. "Disneyland" in Giappone, non in America)
+const only = (near) => (near && /^[a-z]{2}$/.test(near.cc || '') ? { filter: `countrycode:${near.cc}` } : {});
 const cleanPlace = (r) => ({
   name: r.name || r.address_line1 || '',
   address: r.formatted || [r.address_line1, r.address_line2].filter(Boolean).join(', '),
@@ -42,19 +44,23 @@ const cleanPlace = (r) => ({
   line2: r.address_line2 || '',
   lat: +r.lat, lon: +r.lon,
   type: r.result_type || '',
+  cc: (r.country_code || '').toLowerCase(),
+  country: r.country || '',
   categories: r.categories || [],
   distance: Number.isFinite(r.distance) ? r.distance : null,
 });
 
 // Suggerimenti mentre si scrive un indirizzo
-export async function autocomplete(text, near) {
-  const data = await call('/v1/geocode/autocomplete', { text, lang: 'it', limit: 5, format: 'json', ...bias(near) });
+// everywhere = true: cerca in tutto il mondo anche se il viaggio ha un Paese
+export async function autocomplete(text, near, everywhere = false) {
+  const data = await call('/v1/geocode/autocomplete', { text, lang: 'it', limit: 5, format: 'json', ...bias(near), ...(everywhere ? {} : only(near)) });
   return (data.results || []).map(cleanPlace).filter(hasCoords);
 }
 // Trova le coordinate di un indirizzo scritto a mano
 export async function geocode(text, near) {
-  const data = await call('/v1/geocode/search', { text, lang: 'it', limit: 1, format: 'json', ...bias(near) });
+  const data = await call('/v1/geocode/search', { text, lang: 'it', limit: 1, format: 'json', ...bias(near), ...only(near) });
   const r = (data.results || []).map(cleanPlace).filter(hasCoords);
+  if (!r.length && only(near).filter) return geocode(text, { lat: near.lat, lon: near.lon }); // non trovato nel Paese: riprova ovunque
   return r[0] || null;
 }
 // Da un punto sulla mappa all'indirizzo
