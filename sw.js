@@ -1,5 +1,6 @@
-const CACHE = 'valigia-v6';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'db.js', 'attachments.js', 'manifest.webmanifest',
+const CACHE = 'valigia-v7';
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'db.js', 'attachments.js', 'maps.js', 'manifest.webmanifest',
+  'vendor/maplibre/maplibre-gl.js', 'vendor/maplibre/maplibre-gl.css',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
@@ -13,6 +14,8 @@ self.addEventListener('activate', (e) => {
 // Prima la rete (chiedendo sempre la versione nuova, non quella tenuta da Chrome), poi la copia salvata se sei offline
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
+  // Mappe e ricerche di luoghi (altri siti) vanno sempre in rete: non riempiono la memoria del telefono
+  if (new URL(e.request.url).origin !== self.location.origin) return;
   e.respondWith(
     fetch(e.request, { cache: 'no-cache' }).then((res) => {
       const copy = res.clone();
