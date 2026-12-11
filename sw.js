@@ -1,5 +1,5 @@
-const CACHE = 'valigia-v9';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'db.js', 'attachments.js', 'maps.js', 'manifest.webmanifest',
+const CACHE = 'valigia-v10';
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'db.js', 'attachments.js', 'maps.js', 'weather.js', 'manifest.webmanifest',
   'vendor/maplibre/maplibre-gl.js', 'vendor/maplibre/maplibre-gl.css',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
 self.addEventListener('install', (e) => {

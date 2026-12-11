@@ -31,6 +31,7 @@ async function call(path, params, key = getKey()) {
   if (res.status === 401 || res.status === 403) throw new GeoError('badkey', 'La chiave di Geoapify non è valida: ricontrollala nelle Impostazioni.');
   if (res.status === 429) throw new GeoError('limit', 'Per oggi sono finite le ricerche gratuite. Riprova domani.');
   if (res.status === 400 && path.startsWith('/v1/routing')) throw new GeoError('noroute', 'Non trovo una strada tra questi due punti.');
+  if (res.status === 400) throw new GeoError('bad', 'Il servizio dei luoghi non ha capito la ricerca.');
   if (!res.ok) throw new GeoError('server', `Il servizio dei luoghi non risponde (errore ${res.status}). Riprova tra poco.`);
   return res.json();
 }
@@ -38,7 +39,19 @@ async function call(path, params, key = getKey()) {
 const bias = (near) => (hasCoords(near) ? { bias: `proximity:${near.lon},${near.lat}` } : {});
 // Se sappiamo in che Paese è il viaggio, si cerca solo lì (es. "Disneyland" in Giappone, non in America)
 const only = (near) => (near && /^[a-z]{2}$/.test(near.cc || '') ? { filter: `countrycode:${near.cc}` } : {});
+// Orari, sito e telefono: Geoapify li dà a volte direttamente, a volte nei dati originali di OpenStreetMap
+const extra = (r) => {
+  const raw = (r.datasource && r.datasource.raw) || {};
+  const str = (...v) => { const x = v.find((y) => typeof y === 'string' && y.trim()); return x ? x.trim() : ''; };
+  return {
+    hours: str(r.opening_hours, raw.opening_hours),
+    website: str(r.website, raw.website, raw['contact:website'], raw.url),
+    phone: str(r.contact && r.contact.phone, r.phone, raw.phone, raw['contact:phone']),
+  };
+};
 const cleanPlace = (r) => ({
+  ...extra(r),
+  placeId: r.place_id || '',
   name: r.name || r.address_line1 || '',
   address: r.formatted || [r.address_line1, r.address_line2].filter(Boolean).join(', '),
   line1: r.address_line1 || r.name || '',
@@ -71,6 +84,7 @@ export async function reverse(lat, lon) {
   return r[0] || null;
 }
 // Luoghi vicini di una categoria
+// alt = categorie di riserva se Geoapify non accetta quelle principali
 export const PLACE_TYPES = [
   { value: 'catering.restaurant', label: 'Ristoranti', icon: '🍽️', kind: 'cibo' },
   { value: 'catering.cafe,catering.ice_cream', label: 'Bar e gelati', icon: '☕', kind: 'cibo' },
@@ -80,13 +94,111 @@ export const PLACE_TYPES = [
   { value: 'commercial.supermarket', label: 'Supermercati', icon: '🛒', kind: 'shopping' },
   { value: 'healthcare.pharmacy', label: 'Farmacie', icon: '💊', kind: 'altro' },
   { value: 'service.vehicle.fuel,parking.cars', label: 'Benzina e parcheggi', icon: '⛽', kind: 'altro' },
+  { value: 'beach', label: 'Spiagge', icon: '🏖️', kind: 'natura' },
+  { value: 'entertainment.theme_park,entertainment.water_park,entertainment.zoo,entertainment.aquarium', alt: 'entertainment.theme_park', label: 'Parchi divertimento', icon: '🎢', kind: 'svago' },
+  { value: 'service.financial.atm', alt: 'service.financial', label: 'Bancomat', icon: '🏧', kind: 'altro', unnamed: 'Bancomat' },
+  { value: 'amenity.toilet', label: 'Bagni pubblici', icon: '🚻', kind: 'altro', unnamed: 'Bagno pubblico' },
+  { value: 'healthcare.hospital', label: 'Ospedali', icon: '🏥', kind: 'altro' },
+  { value: 'public_transport', alt: 'railway.train,railway.subway,railway.tram', label: 'Stazioni e fermate', icon: '🚉', kind: 'altro' },
 ];
-export async function nearby(categories, center, radius = 1500) {
-  const data = await call('/v2/places', {
+const placesFrom = (data) => (data.features || []).map((f) => cleanPlace(f.properties || {})).filter(hasCoords);
+export async function nearby(type, center, radius = 1500) {
+  const params = (categories) => ({
     categories, filter: `circle:${center.lon},${center.lat},${radius}`,
     bias: `proximity:${center.lon},${center.lat}`, limit: 30, lang: 'it',
   });
-  return (data.features || []).map((f) => cleanPlace(f.properties || {})).filter((p) => p.name && hasCoords(p));
+  let data;
+  try {
+    data = await call('/v2/places', params(type.value));
+  } catch (e) {
+    if (e.kind !== 'bad' || !type.alt) throw e;
+    data = await call('/v2/places', params(type.alt));
+  }
+  // Bancomat e bagni spesso non hanno un nome: si usa quello del tipo
+  return placesFrom(data).map((p) => ({ ...p, name: p.name || type.unnamed || '' }))
+    .filter((p) => p.name)
+    .map((p) => ({ ...p, distance: metersBetween(center, p) }));
+}
+
+// Ricerca per nome intorno a un punto (es. "ramen", "Starbucks"): 2 crediti.
+// Si chiede sia all'elenco dei luoghi sia alla ricerca indirizzi, poi si uniscono i risultati.
+const NAME_CATEGORIES = 'catering,commercial,entertainment,tourism,leisure,accommodation,service,healthcare,activity,heritage,rental,amenity,beach,airport,religion';
+export async function searchByName(text, center, radius = 4000) {
+  const circle = `circle:${center.lon},${center.lat},${radius}`;
+  const prox = `proximity:${center.lon},${center.lat}`;
+  const [a, b] = await Promise.allSettled([
+    call('/v2/places', { categories: NAME_CATEGORIES, name: text, filter: circle, bias: prox, limit: 20, lang: 'it' }),
+    call('/v1/geocode/search', { text, filter: circle, bias: prox, limit: 10, lang: 'it', format: 'json' }),
+  ]);
+  if (a.status === 'rejected' && b.status === 'rejected') throw (b.reason.kind === 'bad' ? a.reason : b.reason);
+  const list = [
+    ...(a.status === 'fulfilled' ? placesFrom(a.value) : []),
+    ...(b.status === 'fulfilled' ? (b.value.results || []).map(cleanPlace).filter(hasCoords) : []),
+  ].filter((p) => p.name);
+  const seen = new Set();
+  return list.map((p) => ({ ...p, distance: metersBetween(center, p) }))
+    .filter((p) => p.distance <= radius * 1.2)
+    .filter((p) => {
+      const k = p.placeId || `${p.name.toLowerCase()}|${p.lat.toFixed(4)}|${p.lon.toFixed(4)}`;
+      const k2 = `${p.name.toLowerCase()}|${p.lat.toFixed(3)}|${p.lon.toFixed(3)}`;
+      if (seen.has(k) || seen.has(k2)) return false;
+      seen.add(k); seen.add(k2);
+      return true;
+    })
+    .sort((x, y) => x.distance - y.distance)
+    .slice(0, 25);
+}
+
+// Orari, sito e telefono di un luogo (1 credito, solo quando li apri e non li conosciamo già)
+const detailsCache = new Map();
+export async function placeDetails(placeId) {
+  if (!placeId) return null;
+  if (detailsCache.has(placeId)) return detailsCache.get(placeId);
+  const data = await call('/v2/place-details', { id: placeId, features: 'details', lang: 'it' });
+  const f = (data.features || []).find((x) => x.properties && (x.properties.feature_type === 'details' || !x.properties.feature_type));
+  const r = f ? extra(f.properties) : { hours: '', website: '', phone: '' };
+  detailsCache.set(placeId, r);
+  return r;
+}
+
+// Orari di OpenStreetMap ("Mo-Fr 09:00-18:00; Sa 10:00-14:00") scritti in italiano, una riga per parte
+const DAY_IT = { Mo: 'Lun', Tu: 'Mar', We: 'Mer', Th: 'Gio', Fr: 'Ven', Sa: 'Sab', Su: 'Dom', PH: 'Festivi', SH: 'Vacanze scolastiche' };
+const MONTH_IT = { Jan: 'gen', Feb: 'feb', Mar: 'mar', Apr: 'apr', May: 'mag', Jun: 'giu', Jul: 'lug', Aug: 'ago', Sep: 'set', Oct: 'ott', Nov: 'nov', Dec: 'dic' };
+export function hoursLines(s) {
+  const t = String(s || '').trim();
+  if (!t) return [];
+  if (/^24\/7$/.test(t)) return ['Sempre aperto (24 ore su 24)'];
+  return t.split(/\s*;\s*|\s*\|\|\s*/).filter(Boolean).slice(0, 8).map((part) => part
+    .replace(/\b(Mo|Tu|We|Th|Fr|Sa|Su|PH|SH)\b/g, (d) => DAY_IT[d])
+    .replace(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/g, (m) => MONTH_IT[m])
+    .replace(/\b(off|closed)\b/gi, 'chiuso')
+    .replace(/24\/7/g, 'sempre aperto')
+    .replace(/"([^"]*)"/g, '($1)')
+    .replace(/-(?=\D)/g, '–')
+    .replace(/,(?=\S)/g, ', '));
+}
+
+// Distanza in linea d'aria tra due punti, in metri
+export function metersBetween(a, b) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad, dLon = (b.lon - a.lon) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.sqrt(h)));
+}
+
+// Dove sono adesso (chiede il permesso la prima volta)
+let lastPos = null;
+export const knownPosition = () => lastPos;
+export function myPosition() {
+  return new Promise((resolve, reject) => {
+    if (!('geolocation' in navigator)) { reject(new GeoError('nogps', 'Questo telefono non sa dirmi dove sei.')); return; }
+    navigator.geolocation.getCurrentPosition(
+      (p) => { lastPos = { lat: p.coords.latitude, lon: p.coords.longitude }; resolve(lastPos); },
+      (e) => reject(new GeoError('nogps', e.code === 1
+        ? 'Non ho il permesso di sapere dove sei. Tocca il lucchetto accanto all\'indirizzo in Chrome (o Impostazioni del telefono → App → Chrome → Autorizzazioni) e permetti la posizione.'
+        : 'Non riesco a trovare dove sei: controlla che la posizione (GPS) del telefono sia accesa e riprova.')),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+  });
 }
 // Distanza e tempo da un punto all'altro (tappa 6). Costa 1 credito per ogni coppia di tappe.
 // "Mezzi" usa una stima di Geoapify (approximated_transit): orari veri solo su Google Maps.
@@ -155,6 +267,14 @@ export function pinElement(label, { color = '#0e7490', done = false, small = fal
   // MapLibre sposta l'elemento esterno: la goccia ruotata sta dentro, il numero torna dritto
   el.innerHTML = `<div class="pin-body"><span>${label}</span></div>`;
   return el;
+}
+
+// Il pallino blu "sei qui"
+export function addMeDot(map, p) {
+  const el = document.createElement('div');
+  el.className = 'me-dot';
+  el.title = 'Sei qui';
+  return new window.maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([p.lon, p.lat]).addTo(map);
 }
 
 export function addPin(map, p, label, opts = {}) {

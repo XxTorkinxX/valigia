@@ -2,8 +2,9 @@ import { getAllTrips, getTrip, saveTrip, saveTrips, deleteTrip,
   getFile, saveFile, saveFiles, deleteFile, getFilesOfTrip, deleteFilesOfTrip } from './db.js';
 import { prepareAttachment, blobToDataUrl, dataUrlToBlob } from './attachments.js';
 import * as M from './maps.js';
+import * as W from './weather.js';
 
-const APP_VERSION = '0.7 · tappa 6';
+const APP_VERSION = '0.7.1 · idee extra';
 
 // ---------- Service worker e installazione ----------
 if ('serviceWorker' in navigator) {
@@ -369,6 +370,7 @@ function cleanImported(t) {
       price: Number.isInteger(b.price) && b.price > 0 ? b.price : null,
       files: Array.isArray(b.files) ? b.files.filter((f) => typeof f === 'string') : [],
       createdAt: b.createdAt || new Date().toISOString(),
+      ...cleanCoords(b),
     })) : [];
   const stops = Array.isArray(t.stops) ? t.stops.filter((x) =>
     x && typeof x.id === 'string' && typeof x.name === 'string' && Number.isInteger(x.day)).map((x) => ({
@@ -753,6 +755,7 @@ async function renderToday(id) {
         <div class="today-day">Giorno ${n} di ${st.total}</div>
         <div class="muted">${formatDay(todayStr())}${title ? ` · <b>${esc(title)}</b>` : ''}</div>
       </section>
+      <section class="card weather-card" id="meteo" hidden></section>
       ${next ? `
         <section class="card next-card">
           <div class="next-label">Prossima tappa</div>
@@ -801,6 +804,7 @@ async function renderToday(id) {
         <div class="trip-meta">📅 ${formatRange(trip.startDate, trip.endDate)} · ${st.total} ${st.total === 1 ? 'giorno' : 'giorni'}</div>
         <span class="badge ${st.kind}">${st.label}</span>
       </section>
+      ${st.kind === 'future' ? '<section class="card weather-card" id="meteo" hidden></section>' : ''}
       ${st.kind === 'future' ? `
         <a class="card spend-summary" href="${base}/itinerario/1">
           <h2>🗺️ Primo giorno</h2>
@@ -821,6 +825,7 @@ async function renderToday(id) {
   $app.appendChild(fabMenu(id, fabDay));
   $app.appendChild(tabBar(id, 'oggi'));
   if (fabDay) fillLegs(trip, stopsOfDay(trip, fabDay));
+  fillWeather(trip, st);
   $app.querySelectorAll('[data-done]').forEach((b) => {
     b.onclick = async () => {
       const x = stopsOf(trip).find((s) => s.id === b.dataset.done);
@@ -831,6 +836,68 @@ async function renderToday(id) {
       render();
     };
   });
+}
+
+// ---------- Meteo nella schermata Oggi (Open-Meteo, gratis e senza chiave) ----------
+// Giorni da mostrare: durante il viaggio da oggi in avanti, prima della partenza i giorni del viaggio
+// che rientrano nelle previsioni (16 giorni). Al massimo 7.
+function weatherDates(trip, st) {
+  const today = todayStr();
+  const last = addDays(today, W.MAX_DAYS - 1);
+  const from = st.kind === 'now' ? today : trip.startDate;
+  const out = [];
+  for (let d = from; d <= trip.endDate && d <= last && out.length < 7; d = addDays(d, 1)) out.push(d);
+  return out;
+}
+async function weatherPlace(trip, st) {
+  if (st.kind === 'now') {
+    const here = placedOf(stopsOfDay(trip, st.day))[0];
+    if (here) return here;
+  }
+  if (M.hasCoords(trip.geo)) return trip.geo;
+  if (M.hasKey()) { const c = await tripCenter(trip); if (c) return c; }
+  return trip.destination ? W.findCity(trip.destination) : null;
+}
+async function fillWeather(trip, st) {
+  const card = document.getElementById('meteo');
+  if (!card || (st.kind !== 'now' && st.kind !== 'future')) return;
+  const dates = weatherDates(trip, st);
+  if (!dates.length) return;
+  let place = null, fc = null;
+  try {
+    place = await weatherPlace(trip, st);
+    if (!place) return; // non sappiamo dove: niente meteo
+    fc = await W.forecast(place.lat, place.lon);
+  } catch (e) {
+    console.warn('meteo', e);
+    if (!card.isConnected) return;
+    card.innerHTML = '<h2>🌤️ Meteo</h2><p class="muted small">Meteo non disponibile in questo momento (sei offline?).</p>';
+    card.hidden = false;
+    return;
+  }
+  if (!card.isConnected) return;
+  const byDate = new Map(fc.days.map((x) => [x.date, x]));
+  const days = dates.map((d) => byDate.get(d)).filter(Boolean);
+  if (!days.length) return;
+  const tomorrow = addDays(todayStr(), 1);
+  const dayName = (d) => (d === todayStr() ? 'Oggi' : d === tomorrow ? 'Domani' : parseDate(d).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric' }));
+  const when = new Date(fc.at).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const where = trip.destination ? ` a ${esc(trip.destination.split(',')[0])}` : '';
+  card.innerHTML = `
+    <h2>🌤️ Meteo${where}</h2>
+    <div class="weather-strip">${days.map((x) => {
+      const w = W.describe(x.code);
+      return `<div class="weather-day" title="${esc(w.label)}">
+        <div class="wd-name">${dayName(x.date)}</div>
+        <div class="wd-icon" aria-hidden="true">${w.icon}</div>
+        <div class="wd-label">${esc(w.label)}</div>
+        <div class="wd-temp"><b>${Math.round(x.max)}°</b> <span class="muted">${Math.round(x.min)}°</span></div>
+        ${Number.isFinite(x.rain) ? `<div class="wd-rain">💧 ${x.rain}%</div>` : ''}
+      </div>`;
+    }).join('')}</div>
+    ${st.kind === 'future' && trip.endDate > addDays(todayStr(), W.MAX_DAYS - 1) ? '<p class="muted small gap-top">Gli altri giorni compaiono quando mancano meno di 2 settimane.</p>' : ''}
+    <p class="powered">${fc.old ? `Previsione salvata il ${when} (ora sei offline) · ` : ''}Dati meteo <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a></p>`;
+  card.hidden = false;
 }
 
 // ---------- Scheda: Itinerario ----------
@@ -2293,22 +2360,126 @@ async function renderMap(id, which) {
     showPanel(`<p class="muted small">${list.length ? 'Le tappe di questo giorno non hanno ancora una posizione.' : 'Nessuna tappa da mostrare qui.'} Puoi cercare luoghi qui intorno e aggiungerli all'itinerario.</p>`);
   }
 
-  // Luoghi vicini (Geoapify)
+  // Margini quando la mappa si adatta ai punti: in alto ci sono i giorni, in basso il pulsante (e a volte il riquadro)
+  const PAD = { top: 120, bottom: 90, left: 50, right: 50 };
+  const PAD_PANEL = { top: 120, bottom: Math.min(320, Math.round(window.innerHeight * 0.45)), left: 50, right: 50 };
+
+  // Il tuo alloggio (dalle Prenotazioni) come 🏨: si cerca la posizione dall'indirizzo una volta sola
+  let hotelMarkers = [];
+  const hotelsShown = () => {
+    const date = day === 'tutto' ? null : dayDate(trip, day);
+    return bookingsOf(trip).filter((b) => b.type === 'alloggio' && (!date || (b.startDate <= date && bookingEnd(b) >= date)));
+  };
+  const hotelCard = (b) => {
+    const me = M.knownPosition();
+    showPanel(`
+      <div class="panel-title">🏨 ${esc(b.title)}</div>
+      ${b.from ? `<div class="muted small">${esc(b.from)}</div>` : ''}
+      <div class="muted small">Check-in ${bookingWhen(b)}${b.endDate ? ` · Check-out ${bookingWhen(b, 'end')}` : ''}</div>
+      <div class="small gap-top" id="hotel-dist">${me ? `📏 Sei a <b>${M.distLabel(M.metersBetween(me, b))}</b> in linea d'aria` : '<button class="link-more as-btn" id="hotel-me">📏 Quanto sono lontano?</button>'}</div>
+      <div class="row gap-top">
+        <a class="btn secondary" href="${base}/prenotazioni/${encodeURIComponent(b.id)}">Apri la prenotazione</a>
+        <a class="btn" href="${directionsLink(`${b.lat},${b.lon}`, trip)}" target="_blank" rel="noopener">${modeOf(trip).icon} Portami qui</a>
+      </div>`);
+    const hb = document.getElementById('hotel-me');
+    if (hb) hb.onclick = async () => {
+      hb.textContent = 'Cerco dove sei…';
+      try {
+        const pos = await M.myPosition();
+        showMe(pos);
+        const box = document.getElementById('hotel-dist');
+        if (box) box.innerHTML = `📏 Sei a <b>${M.distLabel(M.metersBetween(pos, b))}</b> in linea d'aria`;
+        M.fitTo(map, [pos, b], { padding: PAD_PANEL, maxZoom: 16 });
+      } catch (e) {
+        const box = document.getElementById('hotel-dist');
+        if (box) box.innerHTML = `<span class="error">${esc(e.message)}</span>`;
+      }
+    };
+  };
+  const drawHotels = async () => {
+    const list = hotelsShown();
+    const need = list.filter((b) => {
+      const q = b.from || [b.title, trip.destination].filter(Boolean).join(', ');
+      return q && b.geoQ !== q;
+    });
+    if (need.length && M.hasKey()) {
+      const near = await tripCenter(trip);
+      const fresh = await getTrip(id) || trip;
+      let changed = false;
+      for (const b of need) {
+        const q = b.from || [b.title, trip.destination].filter(Boolean).join(', ');
+        try {
+          const r = await M.geocode(q, near);
+          const fb = bookingsOf(fresh).find((x) => x.id === b.id);
+          const ok = r && !(!b.from && COARSE.has(r.type)); // senza indirizzo, "Tokyo" da solo non basta
+          for (const x of [b, fb].filter(Boolean)) {
+            x.geoQ = q;
+            if (ok) { x.lat = r.lat; x.lon = r.lon; } else { delete x.lat; delete x.lon; }
+          }
+          changed = !!fb || changed;
+        } catch { break; } // offline o senza crediti: ci si riprova la prossima volta
+      }
+      if (changed) { await saveTrip(fresh); trip.bookings = fresh.bookings; }
+    }
+    if (!document.body.contains(el)) return [];
+    hotelMarkers.forEach((m) => m.remove());
+    const placed = hotelsShown().filter(M.hasCoords);
+    hotelMarkers = placed.map((b) => M.addPin(map, b, '🏨', { small: true, color: '#7c3aed', onClick: () => hotelCard(b) }));
+    return placed;
+  };
+  drawHotels().then((placed) => {
+    // margini larghi: in alto ci sono i giorni, in basso il pulsante
+    if (placed.length) M.fitTo(map, [...placedOf(list), ...placed], { padding: PAD });
+  }).catch((e) => console.warn('alloggio', e));
+
+  // Pallino blu "sei qui"
+  let meMarker = null;
+  const showMe = (pos) => { if (meMarker) meMarker.remove(); meMarker = M.addMeDot(map, pos); };
+
+  // Luoghi vicini e ricerca per nome (Geoapify)
+  const NEAR_MODE = 'valigia.nearMode';
   let placeMarkers = [];
   let results = [];
-  let current = null;
+  let current = null; // { icon, label, kind, name? } di cosa si è cercato
+  let fromMe = false;
   const clearPlaces = () => { placeMarkers.forEach((m) => m.remove()); placeMarkers = []; };
+  const placeInfo = (p) => {
+    const lines = M.hoursLines(p.hours);
+    const web = safeLink(p.website);
+    const tel = String(p.phone || '').split(/[;,]/)[0].trim();
+    if (!lines.length && !web && !tel) return '';
+    return `
+      ${lines.length ? `<div class="place-hours"><b>🕒 Orari</b>${lines.map((l) => `<div>${esc(l)}</div>`).join('')}</div>` : ''}
+      ${web ? `<div class="small gap-top">🌐 <a class="link" href="${esc(web)}" target="_blank" rel="noopener">${esc(web.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '').slice(0, 40))}</a></div>` : ''}
+      ${tel ? `<div class="small">📞 <a class="link" href="tel:${esc(tel.replace(/[^\d+]/g, ''))}">${esc(tel)}</a></div>` : ''}`;
+  };
   const placeCard = (p, type) => {
     showPanel(`
       <div class="panel-title">${type.icon} ${esc(p.name)}</div>
       ${p.address ? `<div class="muted small">${esc(p.address)}</div>` : ''}
-      ${p.distance != null ? `<div class="muted small">a ${M.distLabel(p.distance)} dal centro della mappa</div>` : ''}
+      ${p.distance != null ? `<div class="muted small">a ${M.distLabel(p.distance)} ${fromMe ? 'da te' : 'dal centro della mappa'}</div>` : ''}
+      <div id="pinfo">${placeInfo(p) || (p.placeId ? '<p class="muted small gap-top">Cerco orari e sito…</p>' : '')}</div>
       <div class="row gap-top">
         <button class="btn" id="add-place">📍 Aggiungi all'itinerario</button>
         <a class="btn secondary" href="${mapsLink([p.name, p.address].filter(Boolean).join(', '))}" target="_blank" rel="noopener">🌐 Google Maps</a>
       </div>
       <button class="link-more as-btn" id="back-list">← Torna all'elenco</button>
       <div class="powered">Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a></div>`);
+    if (!placeInfo(p) && p.placeId && !p.detailsTried) {
+      p.detailsTried = true;
+      M.placeDetails(p.placeId).then((d) => {
+        if (d) Object.assign(p, { hours: d.hours || p.hours, website: d.website || p.website, phone: d.phone || p.phone });
+        const box = document.getElementById('pinfo');
+        if (box && box.closest('.map-panel') && document.getElementById('back-list')) {
+          box.innerHTML = placeInfo(p) || '<p class="muted small gap-top">Orari e sito non conosciuti: guarda su Google Maps.</p>';
+        }
+      }).catch(() => {
+        const box = document.getElementById('pinfo');
+        if (box) box.innerHTML = '<p class="muted small gap-top">Orari e sito non disponibili adesso.</p>';
+      });
+    } else if (!placeInfo(p) && p.detailsTried) {
+      document.getElementById('pinfo').innerHTML = '<p class="muted small gap-top">Orari e sito non conosciuti: guarda su Google Maps.</p>';
+    }
     document.getElementById('back-list').onclick = () => showResults(type);
     document.getElementById('add-place').onclick = async () => {
       const n = await pickDayDialog(trip, day === 'tutto' ? (st.kind === 'now' ? st.day : null) : day, 'In quale giorno?');
@@ -2328,23 +2499,38 @@ async function renderMap(id, which) {
   };
   const showResults = (type) => {
     current = type;
+    const what = type.name ? `"${esc(type.name)}"` : type.label;
     showPanel(`
-      <div class="panel-title">${type.icon} ${type.label}: ${results.length ? `${results.length} qui intorno` : 'nessun risultato'}</div>
+      <div class="panel-title">${type.icon} ${what}: ${results.length ? `${results.length} ${fromMe ? 'vicino a te' : 'qui intorno'}` : 'nessun risultato'}</div>
       ${results.length ? `<div class="place-list">${results.map((p, i) => `
         <button class="place-item" data-i="${i}"><b>${esc(p.name)}</b><span class="muted small">${esc(p.line2 || p.address)}${p.distance != null ? ` · ${M.distLabel(p.distance)}` : ''}</span></button>`).join('')}</div>`
-        : '<p class="muted small">Sposta la mappa o allontana lo zoom e riprova.</p>'}
+        : `<p class="muted small">${type.name ? 'Prova a scrivere il nome in un altro modo (anche in inglese), oppure ' : ''}Sposta la mappa o allontana lo zoom e riprova.</p>`}
       <div class="powered">Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a></div>`);
     panel.querySelectorAll('.place-item').forEach((b) => {
       b.onclick = () => { const p = results[+b.dataset.i]; map.easeTo({ center: [p.lon, p.lat] }); placeCard(p, type); };
     });
   };
+  // Dove cercare: intorno al centro della mappa, oppure intorno a dove sei adesso
+  const searchCenter = async () => {
+    if (!fromMe) { const c = map.getCenter(); return { lat: c.lat, lon: c.lng }; }
+    showPanel('<p class="muted">Cerco dove sei…</p>');
+    const pos = await M.myPosition();
+    showMe(pos);
+    return pos;
+  };
   const search = async (type) => {
-    const c = map.getCenter();
     const z = map.getZoom();
-    const radius = z >= 15 ? 800 : z >= 13 ? 1500 : 4000;
-    showPanel(`<p class="muted">Cerco ${type.label.toLowerCase()}…</p>`);
+    let c;
     try {
-      results = await M.nearby(type.value, { lat: c.lat, lon: c.lng }, radius);
+      c = await searchCenter();
+    } catch (e) {
+      showPanel(`<p class="error">${esc(e.message)}</p><p class="muted small">Intanto puoi cercare intorno al centro della mappa: tocca di nuovo "Cerca luoghi" e scegli "Centro mappa".</p>`);
+      return;
+    }
+    const radius = type.name ? (fromMe ? 3000 : z >= 15 ? 1500 : z >= 13 ? 4000 : 10000) : (fromMe ? 1200 : z >= 15 ? 800 : z >= 13 ? 1500 : 4000);
+    showPanel(`<p class="muted">Cerco ${type.name ? `"${esc(type.name)}"` : type.label.toLowerCase()}${fromMe ? ' vicino a te' : ''}…</p>`);
+    try {
+      results = type.name ? await M.searchByName(type.name, c, radius) : await M.nearby(type, c, radius);
     } catch (e) {
       showPanel(`<p class="error">${esc(e.message)}</p>${e.kind === 'nokey' || e.kind === 'badkey' ? '<a class="btn secondary block" href="#/impostazioni">Vai alle Impostazioni</a>' : ''}`);
       return;
@@ -2352,7 +2538,8 @@ async function renderMap(id, which) {
     if (!document.body.contains(el)) return;
     clearPlaces();
     results.forEach((p) => placeMarkers.push(M.addPin(map, p, type.icon, { small: true, color: '#f97316', onClick: () => placeCard(p, type) })));
-    if (results.length) M.fitTo(map, [...results, { lat: c.lat, lon: c.lng }], { padding: 60, maxZoom: 16 });
+    if (results.length) M.fitTo(map, [...results.slice(0, 15), c], { padding: PAD_PANEL, maxZoom: 16 });
+    else map.easeTo({ center: [c.lon, c.lat] });
     showResults(type);
   };
   document.getElementById('near-btn').onclick = () => {
@@ -2360,15 +2547,40 @@ async function renderMap(id, which) {
       showPanel('<p>Per cercare luoghi vicini serve la chiave gratuita di Geoapify (una volta sola).</p><a class="btn block" href="#/impostazioni">Aggiungi la chiave</a>');
       return;
     }
+    fromMe = localStorage.getItem(NEAR_MODE) === 'me';
     const wrap = document.createElement('div');
     wrap.className = 'sheet-wrap';
+    const hint = () => (fromMe ? 'Cerco intorno a dove sei adesso (serve la posizione del telefono).' : 'Cerco intorno al centro della mappa: spostala prima dove ti serve.');
     wrap.innerHTML = `
       <div class="near-sheet" role="menu">
-        <p class="sheet-hint muted small">Cerco intorno al centro della mappa: spostala prima dove ti serve.</p>
+        <div class="seg" role="radiogroup" aria-label="Dove cercare">
+          <button type="button" class="seg-btn ${fromMe ? '' : 'on'}" data-mode="map">🗺️ Centro mappa</button>
+          <button type="button" class="seg-btn ${fromMe ? 'on' : ''}" data-mode="me">📍 Vicino a me</button>
+        </div>
+        <p class="sheet-hint muted small" id="near-hint">${hint()}</p>
+        <form class="name-search" id="name-form">
+          <input type="search" id="name-q" placeholder="Cerca per nome, es. ramen o Starbucks" maxlength="60" enterkeyhint="search" autocomplete="off">
+          <button type="submit" class="btn">🔎</button>
+        </form>
         <div class="choice-grid">${M.PLACE_TYPES.map((t, i) => `<button type="button" class="choice" data-i="${i}"><span>${t.icon}</span>${t.label}</button>`).join('')}</div>
         ${current ? '<button type="button" class="btn secondary block gap-top" data-clear="1">Togli i risultati dalla mappa</button>' : ''}
       </div>`;
+    wrap.querySelector('#name-form').onsubmit = (e) => {
+      e.preventDefault();
+      const q = wrap.querySelector('#name-q').value.trim();
+      if (q.length < 2) { wrap.querySelector('#name-q').focus(); return; }
+      wrap.remove();
+      search({ name: q, icon: '🔎', label: q, kind: 'altro' });
+    };
     wrap.onclick = (e) => {
+      const m = e.target.closest('.seg-btn');
+      if (m) {
+        fromMe = m.dataset.mode === 'me';
+        localStorage.setItem(NEAR_MODE, fromMe ? 'me' : 'map');
+        wrap.querySelectorAll('.seg-btn').forEach((x) => x.classList.toggle('on', x === m));
+        wrap.querySelector('#near-hint').textContent = hint();
+        return;
+      }
       const b = e.target.closest('.choice');
       if (b) { wrap.remove(); search(M.PLACE_TYPES[+b.dataset.i]); return; }
       if (e.target.dataset.clear) { wrap.remove(); clearPlaces(); results = []; current = null; panel.hidden = true; return; }

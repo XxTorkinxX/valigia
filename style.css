@@ -292,3 +292,23 @@ body.map-screen .content { padding:0; max-width:none; }
 .leg-warn { flex-basis:100%; color:#b45309; font-size:.85rem; }
 .next-card .leg, .card > .leg { padding-left:0; background:none; border-bottom:0; }
 .next-from { font-size:.85rem; color:var(--muted); margin-top:8px; }
+
+/* ---------- Idee extra (v0.7.1) ---------- */
+.me-dot { width:18px; height:18px; border-radius:50%; background:#2563eb; border:3px solid #fff; box-shadow:0 0 0 6px rgba(37,99,235,.25), 0 1px 4px rgba(0,0,0,.4); }
+.near-sheet { max-height:85vh; overflow-y:auto; }
+.seg { display:flex; gap:4px; background:#f1f5f9; border-radius:12px; padding:4px; }
+.seg-btn { flex:1; border:0; background:none; padding:10px 6px; border-radius:9px; font:inherit; font-size:.92rem; font-weight:600; color:var(--muted, #64748b); cursor:pointer; }
+.seg-btn.on { background:#fff; color:var(--text, #0f172a); box-shadow:0 1px 3px rgba(0,0,0,.15); }
+.name-search { display:flex; gap:8px; margin:6px 0 12px; }
+.name-search input { flex:1; width:auto; min-width:0; background:#fff; color:var(--text); padding:12px; border:1px solid var(--line, #e2e8f0); border-radius:12px; font:inherit; font-size:1rem; }
+.name-search .btn { flex:0 0 auto; width:auto; padding:10px 16px; }
+.place-hours { margin-top:8px; font-size:.9rem; line-height:1.45; }
+.place-hours b { display:block; margin-bottom:2px; }
+.weather-strip { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; scroll-snap-type:x proximity; }
+.weather-day { flex:0 0 86px; scroll-snap-align:start; text-align:center; background:#f0f9ff; border-radius:12px; padding:8px 4px; }
+.wd-name { font-size:.8rem; font-weight:700; text-transform:capitalize; }
+.wd-icon { font-size:1.7rem; line-height:1.3; }
+.wd-label { font-size:.72rem; color:var(--muted, #64748b); min-height:2em; line-height:1.15; }
+.wd-temp { font-size:.95rem; margin-top:2px; }
+.wd-rain { font-size:.75rem; color:#0369a1; }
+.weather-card[hidden] { display:none; }
