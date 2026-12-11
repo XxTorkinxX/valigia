@@ -3,7 +3,7 @@ import { getAllTrips, getTrip, saveTrip, saveTrips, deleteTrip,
 import { prepareAttachment, blobToDataUrl, dataUrlToBlob } from './attachments.js';
 import * as M from './maps.js';
 
-const APP_VERSION = '0.6.1 · tappa 5';
+const APP_VERSION = '0.7 · tappa 6';
 
 // ---------- Service worker e installazione ----------
 if ('serviceWorker' in navigator) {
@@ -102,9 +102,104 @@ const stopsOfDay = (trip, n) => stopsOf(trip).filter((x) => x.day === n);
 const dayTitle = (trip, n) => (trip.dayTitles && trip.dayTitles[n]) || '';
 const durLabel = (m) => (m >= 480 ? 'Giornata intera' : m === 240 ? 'Mezza giornata' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60}` : ''}`);
 const placeQuery = (st, trip) => st.address || [st.name, trip.destination].filter(Boolean).join(', ');
-const directionsLink = (q) => `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(q)}`;
+// Come si spostano sul posto (si sceglie nell'Itinerario, vale per tutto il viaggio)
+const TRAVEL_MODES = [
+  { value: 'walk', label: 'A piedi', icon: '🚶', gmaps: 'walking' },
+  { value: 'drive', label: 'Auto', icon: '🚗', gmaps: 'driving' },
+  { value: 'transit', label: 'Mezzi', icon: '🚇', gmaps: 'transit' },
+];
+const modeOf = (trip) => TRAVEL_MODES.find((m) => m.value === trip.travelMode) || TRAVEL_MODES[0];
+// "Portami qui": Google Maps con il percorso dal punto in cui sei (o da "from") col mezzo scelto
+const directionsLink = (q, trip, from = '') => `https://www.google.com/maps/dir/?api=1${from ? `&origin=${encodeURIComponent(from)}` : ''}&destination=${encodeURIComponent(q)}${trip ? `&travelmode=${modeOf(trip).gmaps}` : ''}`;
 // Con la posizione salvata sulla mappa "Portami qui" porta al punto esatto
 const navTarget = (st, trip) => (M.hasCoords(st) ? `${st.lat},${st.lon}` : placeQuery(st, trip));
+
+// ---------- Spostamenti tra le tappe (tappa 6) ----------
+// Calcolati una volta con Geoapify e salvati nel viaggio (trip.legs), così si vedono anche offline.
+// La chiave cambia se una tappa cambia posizione o si cambia mezzo: allora si ricalcola.
+const legId = (a, b, mode) => `${a.id}>${b.id}>${mode}`;
+const legSig = (a, b) => [a.lat, a.lon, b.lat, b.lon].map((n) => n.toFixed(5)).join(',');
+function savedLeg(trip, a, b, mode = modeOf(trip).value) {
+  if (!M.hasCoords(a) || !M.hasCoords(b)) return null;
+  const l = trip.legs && trip.legs[legId(a, b, mode)];
+  return l && l.sig === legSig(a, b) ? l : null;
+}
+const timeLabel = (sec) => { const m = Math.max(1, Math.round(sec / 60)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`; };
+const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const fromMin = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+const pairsOf = (stops) => stops.slice(1).map((b, i) => [stops[i], b]);
+const WALK_LONG = 30 * 60; // oltre mezz'ora a piedi suggeriamo un mezzo
+
+// La riga tra due tappe: "🚶 12 min · 900 m" (+ eventuali avvisi) e il link al percorso
+function legHtml(trip, a, b, state = '') {
+  const mode = modeOf(trip);
+  const route = `<a class="leg-go" href="${directionsLink(navTarget(b, trip), trip, navTarget(a, trip))}" target="_blank" rel="noopener">Percorso ›</a>`;
+  if (!M.hasCoords(a) || !M.hasCoords(b)) return `<span class="leg-main muted">${mode.icon} Tempo non calcolabile: manca la posizione</span>${route}`;
+  const l = savedLeg(trip, a, b);
+  if (!l) {
+    const why = state === 'busy' ? 'Calcolo…' : !M.hasKey() ? 'Tempo non calcolato (serve la chiave Geoapify)' : !navigator.onLine ? 'Tempo non calcolato: sei offline' : state || 'Calcolo…';
+    return `<span class="leg-main muted">${mode.icon} ${esc(why)}</span>${route}`;
+  }
+  if (l.none) return `<span class="leg-main muted">${mode.icon} Nessuna strada trovata ${mode.value === 'walk' ? 'a piedi' : mode.value === 'drive' ? 'in auto' : 'con i mezzi'}</span>${route}`;
+  const notes = [];
+  if (mode.value === 'walk' && l.time > WALK_LONG) notes.push('Lungo a piedi: forse conviene un mezzo');
+  if (a.time && a.duration && a.duration < 480 && b.time) {
+    const arrive = toMin(a.time) + a.duration + Math.round(l.time / 60);
+    if (arrive > toMin(b.time) + 5) notes.push(`Arrivereste verso le ${fromMin(arrive)}, dopo le ${b.time}`);
+  }
+  return `<span class="leg-main"><b>${mode.icon} ${timeLabel(l.time)}</b> · ${M.distLabel(l.distance)}${mode.value === 'transit' ? ' <span class="muted">(stima)</span>' : ''}</span>${route}
+    ${notes.map((n) => `<span class="leg-warn">⚠️ ${esc(n)}</span>`).join('')}`;
+}
+const legRow = (trip, a, b) => `<div class="leg" data-leg="${esc(`${a.id}>${b.id}`)}">${legHtml(trip, a, b)}</div>`;
+
+// Totale degli spostamenti di un giorno (solo quelli già calcolati)
+function legsTotal(trip, stops) {
+  let time = 0, dist = 0, n = 0;
+  pairsOf(stops).forEach(([a, b]) => { const l = savedLeg(trip, a, b); if (l && !l.none) { time += l.time; dist += l.distance; n++; } });
+  return n ? { time, dist, n } : null;
+}
+
+function legsTotalText(trip, stops) {
+  const t = legsTotal(trip, stops);
+  if (!t) return M.hasKey() ? '' : 'Per vedere i tempi tra una tappa e l\'altra aggiungi la chiave gratuita di Geoapify in <a class="link" href="#/impostazioni">Impostazioni</a>.';
+  const all = pairsOf(stops).length;
+  return `Spostamenti del giorno: <b>${timeLabel(t.time)}</b> · ${M.distLabel(t.dist)}${t.n < all ? ` (${t.n} su ${all} calcolati)` : ''}`;
+}
+
+// Calcola quelli che mancano (uno alla volta) e aggiorna le righe sullo schermo man mano
+async function fillLegs(trip, stops, onDone) {
+  const mode = modeOf(trip).value;
+  const todo = pairsOf(stops).filter(([a, b]) => M.hasCoords(a) && M.hasCoords(b) && !savedLeg(trip, a, b, mode));
+  if (!todo.length || !M.hasKey() || !navigator.onLine) return;
+  const hash = location.hash;
+  const fresh = {};
+  for (const [a, b] of todo) {
+    if (location.hash !== hash) break; // l'utente è andato altrove
+    const row = document.querySelector(`[data-leg="${CSS.escape(`${a.id}>${b.id}`)}"]`);
+    if (row) row.innerHTML = legHtml(trip, a, b, 'busy');
+    let leg;
+    try {
+      const r = await M.route(a, b, mode);
+      leg = { sig: legSig(a, b), distance: r.distance, time: r.time };
+    } catch (e) {
+      if (e.kind === 'noroute') leg = { sig: legSig(a, b), none: true };
+      else { if (row) row.innerHTML = legHtml(trip, a, b, e.message); if (e.kind !== 'server') break; continue; }
+    }
+    trip.legs = { ...(trip.legs || {}), [legId(a, b, mode)]: leg };
+    fresh[legId(a, b, mode)] = leg;
+    if (row) row.innerHTML = legHtml(trip, a, b);
+  }
+  if (!Object.keys(fresh).length) return;
+  // Salvo sul viaggio più recente (nel frattempo potrebbe essere cambiato) e tolgo i calcoli di tappe che non esistono più
+  const saved = await getTrip(trip.id);
+  if (!saved) return;
+  const ids = new Set(stopsOf(saved).map((x) => x.id));
+  const legs = { ...(saved.legs || {}), ...fresh };
+  Object.keys(legs).forEach((k) => { const [f, t] = k.split('>'); if (!ids.has(f) || !ids.has(t)) delete legs[k]; });
+  saved.legs = legs;
+  await saveTrip(saved);
+  if (onDone && location.hash === hash) onDone();
+}
 // Mette la tappa nel suo giorno: se ha un orario, prima della prima tappa con orario più tardi; altrimenti in fondo
 function placeStop(trip, stop) {
   const list = stopsOf(trip).filter((x) => x !== stop);
@@ -288,7 +383,17 @@ function cleanImported(t) {
   if (t.dayTitles && typeof t.dayTitles === 'object') {
     Object.entries(t.dayTitles).forEach(([k, v]) => { if (/^\d+$/.test(k) && typeof v === 'string' && v.trim()) dayTitles[k] = v.trim().slice(0, 40); });
   }
-  const out = { ...t, expenses, budget, bookings, stops, dayTitles };
+  // Tempi tra le tappe già calcolati (tappa 6): si tengono solo quelli scritti bene
+  const legs = {};
+  if (t.legs && typeof t.legs === 'object') {
+    Object.entries(t.legs).forEach(([k, l]) => {
+      if (!/^[^>]+>[^>]+>(walk|drive|transit)$/.test(k) || !l || typeof l.sig !== 'string') return;
+      if (l.none === true) legs[k] = { sig: l.sig, none: true };
+      else if (Number.isFinite(l.distance) && Number.isFinite(l.time)) legs[k] = { sig: l.sig, distance: l.distance, time: l.time };
+    });
+  }
+  const out = { ...t, expenses, budget, bookings, stops, dayTitles, legs };
+  if (!TRAVEL_MODES.some((m) => m.value === t.travelMode)) delete out.travelMode;
   if (M.hasCoords(t.geo)) {
     out.geo = { lat: t.geo.lat, lon: t.geo.lon };
     if (/^[a-z]{2}$/.test(t.geo.cc || '')) out.geo.cc = t.geo.cc;
@@ -641,6 +746,7 @@ async function renderToday(id) {
     fabDay = n;
     const stops = stopsOfDay(trip, n);
     const next = stops.find((x) => !x.done);
+    const prev = next ? stops[stops.indexOf(next) - 1] : null;
     const title = dayTitle(trip, n);
     html = `
       <section class="card today-head">
@@ -653,8 +759,9 @@ async function renderToday(id) {
           <a class="next-name" href="${base}/tappe/${encodeURIComponent(next.id)}">${kindOf(next.kind).icon} ${esc(next.name)}</a>
           <div class="next-when">🕒 ${stopWhen(next)}</div>
           ${next.address ? `<div class="next-addr">📍 ${esc(next.address)}</div>` : ''}
+          ${prev ? `<div class="next-from">Da "${esc(prev.name)}"</div>${legRow(trip, prev, next)}` : ''}
           <div class="row gap-top">
-            <a class="btn" href="${directionsLink(navTarget(next, trip))}" target="_blank" rel="noopener">🧭 Portami qui</a>
+            <a class="btn" href="${directionsLink(navTarget(next, trip), trip)}" target="_blank" rel="noopener">${modeOf(trip).icon} Portami qui</a>
             <button class="btn secondary" data-done="${esc(next.id)}">✓ Fatta</button>
           </div>
         </section>` : stops.length ? `
@@ -713,6 +820,7 @@ async function renderToday(id) {
   $app.innerHTML = html;
   $app.appendChild(fabMenu(id, fabDay));
   $app.appendChild(tabBar(id, 'oggi'));
+  if (fabDay) fillLegs(trip, stopsOfDay(trip, fabDay));
   $app.querySelectorAll('[data-done]').forEach((b) => {
     b.onclick = async () => {
       const x = stopsOf(trip).find((s) => s.id === b.dataset.done);
@@ -774,9 +882,14 @@ async function renderItinerary(id, dayParam) {
       ${dayMapCard(stops, base, day)}`}
     <section class="card">
       ${isOut ? '' : '<h2>📍 Tappe</h2>'}
+      ${!isOut && stops.length > 1 ? `
+        <div class="mode-pick" id="mode-pick" role="group" aria-label="Come vi spostate">
+          ${TRAVEL_MODES.map((m) => `<button type="button" class="mode ${m.value === modeOf(trip).value ? 'on' : ''}" data-m="${m.value}">${m.icon} ${m.label}</button>`).join('')}
+        </div>
+        <p class="legs-total" id="legs-total">${legsTotalText(trip, stops)}</p>` : ''}
       ${stops.length ? `
         <div class="stop-list" id="stops">
-          ${stops.map((x, i) => `
+          ${stops.map((x, i) => `${!isOut && i ? legRow(trip, stops[i - 1], x) : ''}
             <div class="stop-row ${x.done ? 'done' : ''}" data-id="${esc(x.id)}">
               <a class="stop-link" href="${base}/tappe/${encodeURIComponent(x.id)}">
                 <span class="stop-num">${x.done ? '✓' : i + 1}</span>
@@ -807,6 +920,23 @@ async function renderItinerary(id, dayParam) {
   const tb = document.getElementById('title-btn');
   if (tb) tb.onclick = () => dayTitleDialog(trip, day);
   if (!isOut) setupDayMap(trip, stops, base, day);
+  const mp = document.getElementById('mode-pick');
+  if (mp) mp.onclick = async (e) => {
+    const b = e.target.closest('.mode');
+    if (!b || b.classList.contains('on')) return;
+    const fresh = await getTrip(trip.id);
+    if (!fresh) return;
+    fresh.travelMode = b.dataset.m;
+    await saveTrip(fresh);
+    toast(`Spostamenti: ${modeOf(fresh).label.toLowerCase()}`);
+    render();
+  };
+  if (!isOut) {
+    fillLegs(trip, stops, () => {
+      const t = document.getElementById('legs-total');
+      if (t) t.innerHTML = legsTotalText(trip, stops);
+    });
+  }
   const list = document.getElementById('stops');
   if (list && !isOut) {
     enableDrag(list, async (ids) => {
@@ -831,11 +961,16 @@ function enableDrag(list, onDrop) {
     e.preventDefault();
     const item = h.closest('.stop-row');
     h.setPointerCapture(e.pointerId);
-    drag = { item, pid: e.pointerId, startY: e.pageY, before: rows().map((r) => r.dataset.id).join() };
+    // le righe dei tempi tra le tappe si tolgono mentre si trascina (dopo vengono ricalcolate)
+    const legs = [...list.querySelectorAll('.leg')].map((l) => [l, l.nextElementSibling]);
+    legs.forEach(([l]) => l.remove());
+    drag = { item, pid: e.pointerId, startY: e.pageY, before: rows().map((r) => r.dataset.id).join(), legs };
     item.classList.add('dragging');
     if (navigator.vibrate) navigator.vibrate(15);
   });
-  list.addEventListener('pointermove', (e) => {
+  window.addEventListener('pointermove', move);
+  function move(e) {
+    if (!list.isConnected) { window.removeEventListener('pointermove', move); return; }
     if (!drag || e.pointerId !== drag.pid) return;
     e.preventDefault();
     // vicino ai bordi dello schermo la pagina scorre da sola
@@ -852,18 +987,24 @@ function enableDrag(list, onDrop) {
     }
     dy = y - drag.startY;
     item.style.transform = `translateY(${dy}px)`;
-  });
+  }
   const end = (e) => {
     if (!drag || e.pointerId !== drag.pid) return;
-    const { item, before } = drag;
+    const { item, before, legs } = drag;
     drag = null;
     item.style.transform = '';
     item.classList.remove('dragging');
     const ids = rows().map((r) => r.dataset.id);
     if (ids.join() !== before) onDrop(ids);
+    else legs.forEach(([l, nextRow]) => list.insertBefore(l, nextRow));
   };
-  list.addEventListener('pointerup', end);
-  list.addEventListener('pointercancel', end);
+  // ascoltati su tutta la finestra: se il dito si alza fuori dall'elenco il trascinamento finisce lo stesso
+  list.addEventListener('pointerdown', () => {
+    if (!drag) return;
+    const stop = (e) => { if (drag && e.pointerId !== drag.pid) return; window.removeEventListener('pointerup', stop); window.removeEventListener('pointercancel', stop); end(e); };
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+  });
 }
 
 function dayTitleDialog(trip, n) {
@@ -935,6 +1076,8 @@ async function renderStop(id, sid) {
   const k = kindOf(x.kind);
   const q = placeQuery(x, trip);
   const gq = x.address ? [x.name, x.address].join(', ') : q;
+  const sameDay = inTrip ? stopsOfDay(trip, x.day) : [];
+  const prevStop = sameDay[sameDay.indexOf(x) - 1] || null;
   $app.innerHTML = `
     <section class="card bk-head">
       <div class="bk-big-icon">${k.icon}</div>
@@ -952,12 +1095,14 @@ async function renderStop(id, sid) {
       <div class="info-row"><span class="muted">Tipo</span><b>${k.label}</b></div>
       ${x.note ? `<div class="note">${esc(x.note)}</div>` : ''}
     </section>
-    <a class="btn block gap" href="${directionsLink(navTarget(x, trip))}" target="_blank" rel="noopener">🧭 Portami qui</a>
+    ${prevStop ? `<section class="card"><div class="next-from">Dalla tappa prima, "${esc(prevStop.name)}"</div>${legRow(trip, prevStop, x)}</section>` : ''}
+    <a class="btn block gap" href="${directionsLink(navTarget(x, trip), trip)}" target="_blank" rel="noopener">${modeOf(trip).icon} Portami qui</a>
     <button class="btn secondary block gap" id="done">${x.done ? '↩️ Segna come da fare' : '✓ Segna come fatta'}</button>
     <button class="btn secondary block gap" id="move">📅 Sposta in un altro giorno</button>
     <a class="btn secondary block gap" href="${mapsLink(gq)}" target="_blank" rel="noopener">🌐 Apri su Google Maps (foto e recensioni)</a>
     <button class="btn danger block gap" id="del">🗑️ Elimina tappa</button>`;
   if (M.hasCoords(x)) showMiniMap(document.getElementById('stop-map'), x, kindOf(x.kind).icon);
+  if (prevStop) fillLegs(trip, [prevStop, x]);
 
   document.getElementById('done').onclick = async () => {
     x.done = !x.done;
@@ -2133,7 +2278,7 @@ async function renderMap(id, which) {
             ${x.address ? `<div class="muted small">${esc(x.address)}</div>` : ''}
             <div class="row gap-top">
               <a class="btn secondary" href="${base}/tappe/${encodeURIComponent(x.id)}">Apri la tappa</a>
-              <a class="btn" href="${directionsLink(navTarget(x, trip))}" target="_blank" rel="noopener">🧭 Portami qui</a>
+              <a class="btn" href="${directionsLink(navTarget(x, trip), trip)}" target="_blank" rel="noopener">${modeOf(trip).icon} Portami qui</a>
             </div>`),
         }));
       });
