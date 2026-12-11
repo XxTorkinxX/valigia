@@ -30,6 +30,7 @@ async function call(path, params, key = getKey()) {
   }
   if (res.status === 401 || res.status === 403) throw new GeoError('badkey', 'La chiave di Geoapify non è valida: ricontrollala nelle Impostazioni.');
   if (res.status === 429) throw new GeoError('limit', 'Per oggi sono finite le ricerche gratuite. Riprova domani.');
+  if (res.status === 400 && path.startsWith('/v1/routing')) throw new GeoError('noroute', 'Non trovo una strada tra questi due punti.');
   if (!res.ok) throw new GeoError('server', `Il servizio dei luoghi non risponde (errore ${res.status}). Riprova tra poco.`);
   return res.json();
 }
@@ -87,6 +88,18 @@ export async function nearby(categories, center, radius = 1500) {
   });
   return (data.features || []).map((f) => cleanPlace(f.properties || {})).filter((p) => p.name && hasCoords(p));
 }
+// Distanza e tempo da un punto all'altro (tappa 6). Costa 1 credito per ogni coppia di tappe.
+// "Mezzi" usa una stima di Geoapify (approximated_transit): orari veri solo su Google Maps.
+const ROUTE_MODES = { walk: 'walk', drive: 'drive', transit: 'approximated_transit' };
+export async function route(a, b, mode = 'walk') {
+  const data = await call('/v1/routing', {
+    waypoints: `${a.lat},${a.lon}|${b.lat},${b.lon}`, mode: ROUTE_MODES[mode] || 'walk', format: 'json',
+  });
+  const r = (data.results || [])[0];
+  if (!r || !Number.isFinite(r.distance) || !Number.isFinite(r.time)) throw new GeoError('noroute', 'Non trovo una strada tra questi due punti.');
+  return { distance: Math.round(r.distance), time: Math.round(r.time) };
+}
+
 // Prova la chiave con una ricerca piccolissima
 export async function testKey(key) {
   await call('/v1/geocode/autocomplete', { text: 'Roma', limit: 1, format: 'json' }, key.trim());
