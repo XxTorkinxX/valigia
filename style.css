@@ -1,6 +1,6 @@
 :root { --primary:#0e7490; --primary-dark:#155e75; --bg:#f1f5f9; --text:#0f172a; --muted:#64748b; --line:#e2e8f0; --danger:#dc2626; }
 * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); font-size:17px; }
+body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); font-size:1.0625rem; }
 a { color:inherit; text-decoration:none; }
 .topbar { position:sticky; top:0; z-index:10; display:flex; align-items:center; gap:8px; background:var(--primary); color:#fff; padding:calc(12px + env(safe-area-inset-top)) 12px 12px 16px; min-height:60px; }
 .topbar h1 { margin:0; font-size:1.3rem; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -65,7 +65,8 @@ a { color:inherit; text-decoration:none; }
 .modal p { line-height:1.5; margin:0 0 16px; font-size:1.05rem; }
 /* ---------- Tappa 2: schede in basso e spese ---------- */
 .tabbar { position:fixed; left:0; right:0; bottom:0; z-index:20; display:flex; background:#fff; box-shadow:0 -2px 8px rgba(0,0,0,.08); padding-bottom:env(safe-area-inset-bottom); }
-.tab { flex:1; display:flex; flex-direction:column; align-items:center; gap:2px; padding:8px 2px 10px; background:none; border:0; font-family:inherit; color:var(--muted); font-size:.72rem; cursor:pointer; }
+.tab { flex:1; display:flex; flex-direction:column; align-items:center; gap:2px; padding:8px 2px 10px; background:none; border:0; font-family:inherit; color:var(--muted); font-size:min(.8rem, 15px); cursor:pointer; min-width:0; }
+.tab-label { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .tab-icon { font-size:1.35rem; line-height:1.2; }
 .tab.on { color:var(--primary); font-weight:700; }
 .tab.on .tab-icon { background:#e0f2fe; border-radius:14px; padding:0 14px; }
@@ -198,7 +199,7 @@ body.viewer-mode .content { padding:0; max-width:none; }
 .day-chip { flex:none; display:flex; flex-direction:column; align-items:center; min-width:72px; padding:8px 10px; border-radius:14px; border:2px solid var(--line); background:#fff; font-family:inherit; color:var(--text); cursor:pointer; }
 .day-chip b { font-size:1.05rem; }
 .day-chip span { font-size:.82rem; color:var(--muted); }
-.day-chip i { font-style:normal; font-size:.75rem; color:var(--muted); margin-top:2px; }
+.day-chip i { font-style:normal; font-size:.8rem; color:var(--muted); margin-top:2px; }
 .day-chip.today { border-color:#86efac; }
 .day-chip.on { border-color:var(--primary); background:var(--primary); color:#fff; }
 .day-chip.on span, .day-chip.on i { color:#e0f2fe; }
@@ -254,7 +255,7 @@ body.map-screen .content { padding:0; max-width:none; }
 .place-list { display:flex; flex-direction:column; margin-top:6px; }
 .place-item { display:flex; flex-direction:column; align-items:flex-start; gap:2px; text-align:left; padding:10px 2px; border:0; border-bottom:1px solid var(--line); background:none; font-family:inherit; font-size:1rem; color:var(--text); cursor:pointer; }
 .place-item:active { background:#f0f9ff; }
-.powered { margin-top:10px; font-size:.75rem; color:var(--muted); text-align:right; }
+.powered { margin-top:10px; font-size:.8rem; color:var(--muted); text-align:right; }
 .powered a { text-decoration:underline; }
 .as-btn { background:none; border:0; font-family:inherit; font-size:1rem; cursor:pointer; padding-left:0; }
 .near-sheet { position:absolute; left:0; right:0; bottom:0; background:#fff; border-radius:18px 18px 0 0; padding:16px 16px calc(16px + env(safe-area-inset-bottom)); }
@@ -308,9 +309,9 @@ body.map-screen .content { padding:0; max-width:none; }
 .weather-day { flex:0 0 86px; scroll-snap-align:start; text-align:center; background:#f0f9ff; border-radius:12px; padding:8px 4px; }
 .wd-name { font-size:.8rem; font-weight:700; text-transform:capitalize; }
 .wd-icon { font-size:1.7rem; line-height:1.3; }
-.wd-label { font-size:.72rem; color:var(--muted, #64748b); min-height:2em; line-height:1.15; }
+.wd-label { font-size:.8rem; color:var(--muted, #64748b); min-height:2em; line-height:1.15; }
 .wd-temp { font-size:.95rem; margin-top:2px; }
-.wd-rain { font-size:.75rem; color:#0369a1; }
+.wd-rain { font-size:.8rem; color:#0369a1; }
 .weather-card[hidden] { display:none; }
 /* ---------- Tappa 7: questionario ed Esplora ---------- */
 .quiz-steps span { height:5px; }
@@ -364,3 +365,21 @@ body.map-screen .content { padding:0; max-width:none; }
 .pace-warn { margin-top:10px; }
 .center-link { display:block; text-align:center; margin-top:12px; }
 .xp-btn.done { background:#dcfce7; color:#166534; }
+
+/* ---------- Tappa 8: pronta per il viaggio (offline, testo grande) ---------- */
+.offline-bar { position:relative; z-index:9; background:#fef3c7; color:#78350f; font-weight:600; font-size:.92rem; text-align:center; padding:8px 12px; }
+.offline-bar[hidden] { display:none; }
+.nudge-card { display:flex; align-items:center; gap:14px; border-left:6px solid #f59e0b; }
+.nudge-icon { font-size:1.8rem; }
+.check-list { list-style:none; margin:0 0 10px; padding:0; }
+.check-list li { padding:6px 0 6px 28px; position:relative; line-height:1.4; }
+.check-list li::before { content:'✓'; position:absolute; left:4px; color:#16a34a; font-weight:700; }
+.bk-mini-row { display:flex; align-items:center; gap:8px; border-bottom:1px solid var(--line); }
+.bk-mini-row .bk-mini { flex:1; min-width:0; border-bottom:0; }
+.ticket-btn { flex:none; display:flex; flex-direction:column; align-items:center; justify-content:center; min-width:56px; min-height:52px; border-radius:12px; background:#e0f2fe; color:#075985; font-size:1.3rem; font-weight:700; }
+.ticket-btn span { font-size:.8rem; }
+.ticket-btn:active { background:#bae6fd; }
+.seg { display:flex; gap:8px; }
+.seg-btn { flex:1; padding:12px 6px; border-radius:12px; border:2px solid var(--line); background:#fff; color:var(--text); font-family:inherit; font-weight:600; cursor:pointer; }
+.seg-btn.on { border-color:var(--primary); background:#e0f2fe; color:#075985; }
+body.map-screen .offline-bar { display:none; }
