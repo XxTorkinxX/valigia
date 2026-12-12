@@ -4,7 +4,7 @@
 //   La chiave la incolla Ivan nelle Impostazioni dell'app e resta salvata solo sul telefono.
 
 const KEY_STORE = 'valigia.geoapifyKey';
-const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+export const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 const API = 'https://api.geoapify.com';
 export const DEFAULT_CENTER = { lat: 41.9, lon: 12.5 }; // Roma, se non sappiamo dove guardare
 

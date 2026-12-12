@@ -4,8 +4,35 @@ import { prepareAttachment, blobToDataUrl, dataUrlToBlob } from './attachments.j
 import * as M from './maps.js';
 import * as W from './weather.js';
 import * as X from './explore.js';
+import * as O from './offline.js';
 
-const APP_VERSION = '0.8 · questionario ed Esplora';
+const APP_VERSION = '0.9 · pronta per il viaggio';
+
+// ---------- Dimensione del testo (tappa 8) ----------
+const TEXT_SIZES = [
+  { value: 'normale', label: 'Normale', px: 16 },
+  { value: 'grande', label: 'Grande', px: 18 },
+  { value: 'enorme', label: 'Molto grande', px: 20 },
+];
+const textSize = () => TEXT_SIZES.find((t) => t.value === localStorage.getItem('valigia.textSize')) || TEXT_SIZES[0];
+const applyTextSize = () => { document.documentElement.style.fontSize = `${textSize().px}px`; };
+applyTextSize();
+
+// ---------- Avviso "sei offline" ----------
+function updateOnlineBar() {
+  let bar = document.getElementById('offline-bar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'offline-bar';
+    bar.className = 'offline-bar';
+    bar.setAttribute('role', 'status');
+    bar.textContent = '📴 Sei offline: vedi tutto quello che è salvato sul telefono.';
+    document.getElementById('topbar').after(bar);
+  }
+  bar.hidden = navigator.onLine;
+}
+window.addEventListener('online', updateOnlineBar);
+window.addEventListener('offline', updateOnlineBar);
 
 // ---------- Service worker e installazione ----------
 if ('serviceWorker' in navigator) {
@@ -479,8 +506,8 @@ async function renderHome() {
       <button class="btn" id="install-btn">Installa Valigia</button>
     </section>
     <a class="card settings-link" href="#/impostazioni">
-      <h2>🗺️ Mappe e luoghi</h2>
-      <p class="muted">${M.hasKey() ? 'Ricerca di indirizzi e luoghi attiva ✓' : 'Per cercare indirizzi e luoghi aggiungi la chiave gratuita di Geoapify. Tocca qui.'}</p>
+      <h2>⚙️ Impostazioni</h2>
+      <p class="muted">Dimensione del testo · ${M.hasKey() ? 'Ricerca di indirizzi e luoghi attiva ✓' : 'Per cercare indirizzi e luoghi aggiungi la chiave gratuita di Geoapify. Tocca qui.'}</p>
     </a>
     <section class="card">
       <h2>Backup</h2>
@@ -714,13 +741,15 @@ function bookingEventsCard(trip, date, title) {
     <section class="card">
       <h2>${title}</h2>
       ${ev.map(({ b, time, label }) => `
-        <a class="bk-mini" href="${base}/prenotazioni/${encodeURIComponent(b.id)}">
-          <span>${typeOf(b.type).icon}</span>
-          <div class="exp-main"><div class="exp-title">${esc(b.title)}</div>
-            <div class="bk-sub">${[label, time].filter(Boolean).join(' · ') || 'Prenotazione'}</div></div>
-          ${b.code ? `<span class="code-chip">${esc(b.code)}</span>` : ''}
-          ${b.files?.length ? '<span class="muted">📎</span>' : ''}
-        </a>`).join('')}
+        <div class="bk-mini-row">
+          <a class="bk-mini" href="${base}/prenotazioni/${encodeURIComponent(b.id)}">
+            <span>${typeOf(b.type).icon}</span>
+            <div class="exp-main"><div class="exp-title">${esc(b.title)}</div>
+              <div class="bk-sub">${[label, time].filter(Boolean).join(' · ') || 'Prenotazione'}</div></div>
+            ${b.code ? `<span class="code-chip">${esc(b.code)}</span>` : ''}
+          </a>
+          ${b.files?.length ? `<a class="ticket-btn" href="${base}/prenotazioni/${encodeURIComponent(b.id)}/file/${encodeURIComponent(b.files[0])}" aria-label="Apri il biglietto">🎫<span>Apri</span></a>` : ''}
+        </div>`).join('')}
     </section>`;
 }
 const stopWhen = (st) => [st.time || 'Orario libero', st.duration ? durLabel(st.duration) : ''].filter(Boolean).join(' · ');
@@ -831,7 +860,7 @@ async function renderToday(id) {
       ${spendCard}
       ${peopleCard}`;
   }
-  $app.innerHTML = html;
+  $app.innerHTML = offlineNudge(trip, st) + html;
   $app.appendChild(fabMenu(id, fabDay));
   $app.appendChild(tabBar(id, 'oggi'));
   if (fabDay) fillLegs(trip, stopsOfDay(trip, fabDay));
@@ -845,6 +874,119 @@ async function renderToday(id) {
       if (x.done) toast(`Fatta: ${x.name}`);
       render();
     };
+  });
+}
+
+// Nei giorni prima della partenza (e durante il viaggio) ricorda di salvare la mappa per l'offline
+function offlineNudge(trip, st) {
+  if (!O.cachesOk() || O.getInfo(trip.id)) return '';
+  if (st.kind === 'past' || (st.kind === 'future' && daysBetween(todayStr(), trip.startDate) > 10)) return '';
+  if (!O.tripPoints(trip).length) return '';
+  return `
+    <a class="card nudge-card" href="#/viaggio/${encodeURIComponent(trip.id)}/offline">
+      <span class="nudge-icon">📴</span>
+      <div><b>Prepara il viaggio per l'offline</b><div class="muted small">Salva la mappa della zona sul telefono, così la vedi anche senza internet. Tocca qui.</div></div>
+    </a>`;
+}
+
+// ---------- Pronto per l'offline (tappa 8) ----------
+let mapDownload = null; // { tripId, ctrl, progress } mentre si scarica
+async function renderOffline(id) {
+  const trip = await getTrip(id);
+  if (!trip) { location.replace('#/'); return; }
+  const base = `#/viaggio/${encodeURIComponent(id)}`;
+  setHeader('Pronto per l\'offline', { back: base });
+  const info = O.getInfo(id);
+  const points = O.tripPoints(trip);
+  const noPos = stopsOf(trip).filter((x) => x.day >= 1 && x.day <= tripDays(trip) && !M.hasCoords(x) && (x.address || x.name));
+  const files = bookingsOf(trip).reduce((n, b) => n + (b.files?.length || 0), 0);
+  const busy = mapDownload && mapDownload.tripId === id;
+  const when = info ? new Date(info.at).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+
+  $app.innerHTML = `
+    <section class="card">
+      <h2>✅ Funziona anche senza internet</h2>
+      <ul class="check-list">
+        <li>Itinerario, Oggi e tempi di spostamento già calcolati</li>
+        <li>Prenotazioni, codici e allegati (biglietti, PDF)${files ? `: ${files === 1 ? '1 file salvato' : `${files} file salvati`}` : ''}</li>
+        <li>Spese e budget: puoi anche aggiungerne di nuove</li>
+        <li>"Da vedere" e l'ultimo meteo salvato</li>
+      </ul>
+      <p class="muted small">Serve internet per: cercare luoghi e indirizzi nuovi, Esplora, calcolare tempi nuovi, aggiornare il meteo. "Portami qui" apre Google Maps: offline funziona solo se hai scaricato la zona anche in Google Maps.</p>
+    </section>
+    <section class="card" id="map-card">
+      <h2>🗺️ Mappa della zona</h2>
+      ${!O.cachesOk() ? '<p class="muted">Questo browser non permette di salvare la mappa.</p>' : !points.length ? `
+        <p class="muted">Il viaggio non ha ancora posizioni sulla mappa. Aggiungi la destinazione o qualche tappa con l'indirizzo, poi torna qui.</p>` : `
+        <p id="map-state">${info ? `${info.complete ? '✅ Salvata' : '⚠️ Salvata in parte'} il ${when}: ${info.tiles} riquadri, circa ${O.mbLabel(info.bytes)}.` : 'Non ancora salvata. Senza internet la mappa resterebbe grigia.'}</p>
+        ${info && !info.complete ? '<p class="muted small">La zona è grande: OpenFreeMap permette di scaricare al massimo 50 MB per volta. Tocca "Continua" per salvare il resto.</p>' : ''}
+        <div id="map-progress" ${busy ? '' : 'hidden'}><div class="bar"><span id="map-bar" style="width:0%"></span></div><div class="bar-meta"><span id="map-pct"></span><button type="button" class="linklike" id="map-stop">Ferma</button></div></div>
+        <div id="map-actions" ${busy ? 'hidden' : ''}>
+          ${!info ? '<button class="btn" id="map-dl">⬇️ Scarica la mappa</button>'
+            : `<div class="row">${info.complete ? '<button class="btn secondary" id="map-re">🔄 Aggiorna</button>' : '<button class="btn" id="map-dl">⬇️ Continua</button>'}<button class="btn secondary" id="map-rm">🗑️ Elimina</button></div>`}
+        </div>
+        <p class="muted small gap-top">Meglio col Wi-Fi: può occupare fino a 50 MB. Comprende il centro della destinazione, le tappe, gli alloggi e i luoghi "Da vedere": se ne aggiungi altri, tocca "Aggiorna".</p>`}
+    </section>
+    ${noPos.length ? `
+    <section class="card">
+      <h2>📍 Tappe senza posizione</h2>
+      <p class="muted">${noPos.length === 1 ? '1 tappa non ha ancora la posizione: non compare sulla mappa e non ha' : `${noPos.length} tappe non hanno ancora la posizione: non compaiono sulla mappa e non hanno`} i tempi di spostamento.</p>
+      <ul class="small">${noPos.slice(0, 5).map((x) => `<li>G${x.day} · ${esc(x.name)}</li>`).join('')}${noPos.length > 5 ? `<li>e altre ${noPos.length - 5}…</li>` : ''}</ul>
+      <button class="btn secondary" id="find-pos">🔎 Trova le posizioni</button>
+      <p class="muted small" id="pos-msg" hidden></p>
+    </section>` : ''}`;
+
+  const prog = document.getElementById('map-progress');
+  const showProgress = (p) => {
+    const bar = document.getElementById('map-bar'), pct = document.getElementById('map-pct');
+    if (!bar || !p) return;
+    const v = p.total ? Math.round((p.done / p.total) * 100) : 0;
+    bar.style.width = `${v}%`;
+    pct.textContent = `${v}% · ${O.mbLabel(p.bytes)}`;
+  };
+  if (busy) { showProgress(mapDownload.progress); mapDownload.onProgress = showProgress; }
+  const start = async (fresh) => {
+    if (!navigator.onLine) { infoBox('Sei offline', 'Per scaricare la mappa serve internet (meglio il Wi-Fi).'); return; }
+    if (fresh) await O.removeMap(id);
+    const ctrl = new AbortController();
+    mapDownload = { tripId: id, ctrl, progress: null, onProgress: showProgress };
+    document.getElementById('map-actions').hidden = true;
+    prog.hidden = false;
+    try {
+      const fresh2 = await getTrip(id);
+      const r = await O.downloadMap(fresh2, (p) => { mapDownload.progress = p; mapDownload.onProgress?.(p); }, ctrl.signal);
+      toast(r.aborted ? 'Scaricamento fermato: quello salvato resta' : r.complete ? 'Mappa salvata: ora si vede anche offline' : 'Salvata una parte: tocca "Continua" per il resto');
+    } catch (e) {
+      infoBox('Mappa non scaricata', e.message);
+    }
+    mapDownload = null;
+    if (location.hash === `${base}/offline`) render();
+  };
+  const on = (elId, fn) => { const b = document.getElementById(elId); if (b) b.onclick = fn; };
+  on('map-dl', () => start(false));
+  on('map-re', () => start(true));
+  on('map-stop', () => mapDownload?.ctrl.abort());
+  on('map-rm', async () => {
+    if (!await confirmBox('Eliminare la mappa salvata di questo viaggio? Libera spazio sul telefono; potrai riscaricarla quando vuoi.', 'Elimina', true)) return;
+    await O.removeMap(id);
+    toast('Mappa offline eliminata');
+    render();
+  });
+  on('find-pos', async () => {
+    const msg = document.getElementById('pos-msg');
+    const say = (t) => { msg.textContent = t; msg.hidden = false; };
+    if (!M.hasKey()) { say('Serve la chiave di Geoapify: aggiungila nelle Impostazioni.'); return; }
+    if (!navigator.onLine) { say('Sei offline: per cercare le posizioni serve internet.'); return; }
+    say('Cerco…');
+    const fresh = await getTrip(id);
+    const near = await tripCenter(fresh);
+    let found = 0;
+    for (const x of stopsOf(fresh).filter((y) => noPos.some((n) => n.id === y.id))) {
+      try { if (await findStopCoords(x, fresh, near)) found++; } catch (e) { say(e.message); break; }
+    }
+    if (found) await saveTrip(fresh);
+    toast(found ? `Trovate ${found} posizioni su ${noPos.length}` : 'Nessuna posizione trovata: prova a scrivere l\'indirizzo nella tappa');
+    render();
   });
 }
 
@@ -2141,6 +2283,10 @@ async function renderEdit(id) {
         : '<p class="muted">Non avete ancora risposto. Bastano 2-3 minuti e i suggerimenti di Esplora seguono i vostri gusti.</p>'}
       <a class="btn secondary block gap-top" href="#/viaggio/${encodeURIComponent(id)}/questionario/1">${X.prefsOf(trip).done ? '✏️ Modifica le risposte' : '▶️ Rispondi al questionario'}</a>
     </section>
+    <a class="card nudge-card" href="#/viaggio/${encodeURIComponent(id)}/offline">
+      <span class="nudge-icon">📴</span>
+      <div><b>Pronto per l'offline</b><div class="muted small">${O.getInfo(id) ? 'Mappa della zona salvata ✓' : 'Salva la mappa della zona per vederla senza internet'}</div></div>
+    </a>
     <section class="card">
       <h2>Backup di questo viaggio</h2>
       <p class="muted">Salva solo questo viaggio in un file.</p>
@@ -2195,6 +2341,7 @@ async function renderEdit(id) {
     const ok = await confirmBox(`Eliminare "${trip.name}"? Non si può annullare (a meno che tu non abbia un backup).`, 'Elimina', true);
     if (!ok) return;
     await deleteTrip(id);
+    O.removeMap(id).catch(() => {});
     toast('Viaggio eliminato');
     location.replace('#/');
   };
@@ -2920,6 +3067,7 @@ async function renderMap(id, which) {
   if (!el) return;
   const map = await safeMap(el, { center, zoom: first.length ? 14 : 13 });
   if (!map) return;
+  if (!navigator.onLine && O.cachesOk() && !O.getInfo(id)) toast('Sei offline e la mappa di questo viaggio non è salvata (⚙️ › Pronto per l\'offline)');
 
   let stopMarkers = [];
   const drawStops = (fit) => {
@@ -3219,6 +3367,10 @@ function renderSettings() {
   setHeader('Impostazioni', { back: '#/' });
   const key = M.getKey();
   $app.innerHTML = `
+    <section class="card">
+      <h2>🔠 Dimensione del testo</h2>
+      <div class="seg" id="text-size">${TEXT_SIZES.map((t) => `<button type="button" class="seg-btn ${t.value === textSize().value ? 'on' : ''}" data-v="${t.value}" style="font-size:${t.px * 0.95}px">${t.label}</button>`).join('')}</div>
+    </section>
     <section class="card form">
       <h2>🗺️ Chiave per mappe e luoghi</h2>
       <p class="muted">Serve per cercare indirizzi e luoghi vicini. È gratuita (fino a 3.000 ricerche al giorno) e resta salvata solo su questo telefono. La mappa si vede anche senza.</p>
@@ -3243,6 +3395,13 @@ function renderSettings() {
       <p class="muted small">Mappe © <a class="link" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>, stile <a class="link" href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>, libreria MapLibre. Ricerca luoghi Powered by <a class="link" href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a>.</p>
     </section>
     <p class="version">Versione ${APP_VERSION}</p>`;
+  document.getElementById('text-size').onclick = (e) => {
+    const b = e.target.closest('.seg-btn');
+    if (!b) return;
+    localStorage.setItem('valigia.textSize', b.dataset.v);
+    applyTextSize();
+    renderSettings();
+  };
   const input = document.getElementById('k');
   const msg = (text, cls = '') => { const m = document.getElementById('msg'); m.textContent = text; m.className = `gap-top ${cls}`; m.hidden = false; };
   document.getElementById('paste').onclick = async () => {
@@ -3297,6 +3456,7 @@ async function render() {
       if (parts[2] === 'esplora') return await renderExplore(parts[1]);
       if (parts[2] === 'questionario') return await renderQuiz(parts[1], parts[3]);
       if (parts[2] === 'mappa') return await renderMap(parts[1], parts[3]);
+      if (parts[2] === 'offline') return await renderOffline(parts[1]);
       if (parts[2] === 'tappe' && parts[3] === 'nuova') return await renderStopForm(parts[1], null, parts[4]);
       if (parts[2] === 'tappe' && parts[3] && parts[4] === 'modifica') return await renderStopForm(parts[1], parts[3]);
       if (parts[2] === 'tappe' && parts[3]) return await renderStop(parts[1], parts[3]);
@@ -3324,6 +3484,7 @@ async function start() {
     }
   }
   window.addEventListener('hashchange', () => { navigatedInApp = true; render(); });
+  updateOnlineBar();
   render();
 }
 start();
